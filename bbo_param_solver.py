@@ -13,7 +13,7 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.2.3'
+version = '0.2.4'
 
 # Like in ParamILS, give BOUND_MULTIPLIER x t time where t is the current best time:
 BOUND_MULTIPLIER = 2
@@ -653,23 +653,6 @@ def print_nevergrad_trials():
     print(f"Function's value: {value_obj.mean}") # 1 evaluation so 'mean' here is the function's value 
     #print(f"  Count: {value_obj.count}") # Number of times this point was evaluated[reference:6]
 
-# Returns True iff param.values is not exactly [low, low+1, ..., high].
-def pcs_values_are_sparse(param : Param) -> bool:
-  if not all(isinstance(v, int) for v in param.values):
-    return False
-  low = param.values[0]
-  high = param.values[-1]
-  if len(param.values) != high - low + 1:
-    return True
-  return any(param.values[i] != low + i for i in range(len(param.values)))
-
-# Print warning if values are sparse:
-def check_if_sparse(param : Param, space_type : str):
-  if pcs_values_are_sparse(param):
-    print(f'WARNING [{space_type}]: {param.name} PCS values are sparse; '
-          f'{space_type} mode searches the full interval '
-          f'[{param.values[0]}, {param.values[-1]}]')
-
 # Form Optuna variable with proper distribution:
 def optuna_var(param : Param, space_type : str, log_threshold : int):
   assert(len(param.values) >= 2)
@@ -684,7 +667,6 @@ def optuna_var(param : Param, space_type : str, log_threshold : int):
   if space_type == 'categ' or values_num <= MAX_VALUES_NUM_CATEGORICAL:
     opt_var = optuna.distributions.CategoricalDistribution(param.values)
   elif space_type == 'interval' or (log_threshold >= 0 and high <= log_threshold):
-    check_if_sparse(param, space_type)
     opt_var = optuna.distributions.IntDistribution(low, high, log=False)
   elif 'log' in space_type:
     assert(log_threshold >= 0)
