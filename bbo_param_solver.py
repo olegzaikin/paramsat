@@ -13,14 +13,12 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.2.4'
+version = '0.2.6'
 
 # Like in ParamILS, give BOUND_MULTIPLIER x t time where t is the current best time:
 BOUND_MULTIPLIER = 2
 # A penalty coefficient for interrupted CNFs and points:
 CNF_PENALTY_INTERR = 10 # PAR10 as in ParamILS and SMAC
-# For this number of a variable values and lower, always use categorical distribution: 
-MAX_VALUES_NUM_CATEGORICAL = 10
 
 import sys
 import glob
@@ -75,12 +73,14 @@ class Param:
   name : str
   default : int
   values : list
+  type : str
   def __init__(self):
     self.name = ''
     self.default = -1
     self.values = []
+    self.type = "categorical"
   def __str__(self):
-    s = self.name + ' default : ' + str(self.default) + ' ; values : ['
+    s = self.name + ' type : ' + self.type + ' ; default : ' + str(self.default) + ' ; values : ['
     for x in self.values:
        s += str(x) + ' '
     return s[:-1] + ']'
@@ -89,7 +89,6 @@ class Param:
 class Options:
 	solver_name : str
 	opt_alg : str
-	space_type : str
 	def_point_time : float
 	max_points : int
 	max_wall_time : float
@@ -99,7 +98,6 @@ class Options:
 	def __init__(self):
 		self.solver_name = ''
 		self.opt_alg = 'Optuna-TPE'
-		self.space_type = 'categ'
 		self.def_point_time = -1
 		self.max_points = 1000
 		self.max_wall_time = 86400
@@ -111,7 +109,6 @@ class Options:
 		s = '' +\
     'solver_name     : ' + self.solver_name + '\n' +\
     'opt_alg         : ' + self.opt_alg + '\n' +\
-    'space_type      : ' + self.space_type + '\n' +\
     'def_point_time  : ' + str(self.def_point_time) + '\n' +\
 		'max_points      : ' + str(self.max_points) + '\n' +\
 		'max_wall_time   : ' + str(self.max_wall_time) + '\n' +\
@@ -128,10 +125,6 @@ class Options:
 				assert(self.opt_alg in ["Optuna-TPE", "Optuna-HillClimbing",\
                                 "Nevergrad-PortfolioDiscreteOnePlusOne", "Nevergrad-DiscreteOnePlusOne",\
                                 "Nevergrad-NGOpt"])
-			if '-spacetype=' in p:
-				self.space_type = p.split('-spacetype=')[1]
-        # 3, > 200, > 10000, > 1073741824
-				assert(self.space_type in ['categ', 'interval', 'log1', 'log2', 'log3', 'log4'])
 			if '-defobj=' in p:
 				self.def_point_time = math.ceil(float(p.split('-defobj=')[1]))
 			if '-maxpoints=' in p:
@@ -164,12 +157,18 @@ def print_usage():
 
 # Convert string to int if not Boolean:
 def convert_if_int(x : str):
-  if x in ['true', 'false']:
-    return x
-  assert(x.isnumeric())
-  return int(x)
+  if x == 'true':
+    return 1
+  elif x == 'false':
+    return 0
+  else:
+    assert(x.isnumeric())
+    return int(x)
 
-# Read SAT solver's parameters:
+# Read SAT solver's parameters.
+# Example:
+# backbone {0, 1, 2}[1]
+# backbonerounds ordinal {1, 100, 100000, 10000000, 2147483647}[100]
 def read_pcs(param_file_name : str):
   params = []
   with open(param_file_name, 'r') as param_file:
@@ -179,19 +178,19 @@ def read_pcs(param_file_name : str):
       assert('}' in line)
       assert('[' in line)
       assert(']' in line)
-      #print(line)
       words = line.strip().split(' ')
       assert(len(words) > 2)
-      #print(words)
       prm = Param()
       prm.name = words[0]
-      # Example: backbone {0, 1, 2}[1]
+      if words[1] == 'ordinal':
+        prm.type = 'ordinal'
+      else:
+        prm.type = 'categorical'
       defstr = line.split('[')[1].split(']')[0]
       prm.default = convert_if_int(defstr)
       lst = line.split('{')[1].split('}')[0].replace(' ', '')
       valuesstr = lst.split(',')
       assert(len(lst) >= 2)
-      #print(lst)
       for x in valuesstr:
         prm.values.append(convert_if_int(x))
       assert(len(prm.values) >= 2)
@@ -234,8 +233,8 @@ def kill_solver(solver_name : str):
   time.sleep(1)
 
 # Create a copy of a given solver to kill the latter safely:
-def create_solver_copy(solver_name : str, space_type : str, random_str : str):
-  new_solver_name = solver_name + '_' + space_type + '_' + random_str
+def create_solver_copy(solver_name : str, random_str : str):
+  new_solver_name = solver_name + '_' + random_str
   print("Creating solver " + new_solver_name)
   sys_str = 'cp ' + solver_name + ' ' + new_solver_name
   subprocess.run(sys_str, shell=True)
@@ -248,10 +247,21 @@ def equalparamval(paramname : str, point1 : list, point2 : list, inddict : dict)
 
 # Get a point (array of values) from Optuna trial:
 def point_from_optuna_trial(optuna_trial, params : list):
-  return [optuna_trial.params[p.name] for p in params]
+  #return [optuna_trial.params[p.name] for p in params]
+  result = []
+  for p in params:
+    assert(p.type == 'categorical' or p.type == 'ordinal')
+    val = optuna_trial.params[p.name]
+    #print('val : ' + str(val))
+    #print(str(p))
+    if p.type == 'ordinal':
+      val = p.values[val]     # index → PCS value
+    result.append(val)
+  assert(len(result) > 0)
+  return result
 
 # Generate new points via ask-tell interface:
-def ask_point(params : list, op : Options, log_threshold : int):
+def ask_point(params : list, op : Options):
   # Here are only global variables which are changed in this function: 
   global skipped_points_num
   global generated_points
@@ -289,10 +299,10 @@ def ask_point(params : list, op : Options, log_threshold : int):
       # Extract values in the same order as in params:
       pnt = []
       assert(len(params) > 0)
-      for param in params:
+      for p in params:
         # Access the suggested value by the parameter's name
-        val = nevergrad_trial.kwargs[param.name]
-        assert(val >= param.values[0] and val <= param.values[-1])
+        val = nevergrad_trial.kwargs[p.name]
+        assert(val >= p.values[0] and val <= p.values[-1])
         pnt.append(val)
       point_tuple = tuple(pnt)
       if point_tuple in generated_points:
@@ -585,7 +595,7 @@ def write_final_pcs(best_point : list, params : list, opt_alg : str, seed : int)
   outname = 'final_best_' + opt_alg + '_seed=' + str(seed) + '.pcs'
   with open(outname, 'w') as ofile:
     for i in range(len(best_point)):
-      ofile.write(params[i].name + ' {')
+      ofile.write(params[i].name + ' ' + params[i].type + ' {')
       for v in params[i].values[:-1]:
         ofile.write(str(v) + ', ')
       ofile.write(str(params[i].values[-1]) + '}')
@@ -654,88 +664,26 @@ def print_nevergrad_trials():
     #print(f"  Count: {value_obj.count}") # Number of times this point was evaluated[reference:6]
 
 # Form Optuna variable with proper distribution:
-def optuna_var(param : Param, space_type : str, log_threshold : int):
+def optuna_var(param : Param):
   assert(len(param.values) >= 2)
-  assert(space_type != '')
-  assert(log_threshold >= -1)
-  low = param.values[0]
-  high = param.values[-1]
-  # Count the number of integer values for integer distribution: 
-  values_num = high - low + 1
+  assert(param.values[0] <= param.default and param.default <= param.values[-1])
   opt_var = None
   # If 10 values and lower, always use categorical distribution:
-  if space_type == 'categ' or values_num <= MAX_VALUES_NUM_CATEGORICAL:
+  if param.type == 'categorical':
     opt_var = optuna.distributions.CategoricalDistribution(param.values)
-  elif space_type == 'interval' or (log_threshold >= 0 and high <= log_threshold):
-    opt_var = optuna.distributions.IntDistribution(low, high, log=False)
-  elif 'log' in space_type:
-    assert(log_threshold >= 0)
-    assert(values_num > MAX_VALUES_NUM_CATEGORICAL)
-    assert(high > log_threshold)
-    print('Log mode for Optuna variable, ' + str(param))
-    if low == 0: # 0 is prohibited in log mode:
-      low = 1
-      if param.default == 0:
-        param.default = 1
-      print('New low value is ' + str(low) + ' ; 0 is not allowed in Log mode')
-    opt_var = optuna.distributions.IntDistribution(low, high, log=True)
-  assert(low <= param.default and param.default <= high)
+  elif param.type == 'ordinal':
+    opt_var = optuna.distributions.IntDistribution(0, len(param.values)-1)
   assert(opt_var != None)
   return opt_var
 
 # Make a parameter-variable for Nevegrad's search space:
-def nevegrad_var(param : Param, space_type : str, log_threshold : int):
+def nevegrad_var(param : Param):
   assert(len(param.values) >= 2)
-  assert(space_type != '')
-  assert(log_threshold >= -1)
-  assert(len(param.values) >= 2)
-  low = param.values[0]
-  high = param.values[-1]
-  values_num = high - low + 1
-  assert(values_num >= 2)
+  assert(param.values[0] <= param.default and param.default <= param.values[-1])
   int_param = None
-  low = param.values[0]
-  high = param.values[-1]
-  if space_type == 'categ' or values_num <= MAX_VALUES_NUM_CATEGORICAL:
-    int_param = nevergrad.p.TransitionChoice(param.values)
-  elif space_type == 'interval' or (log_threshold >= 0 and high <= log_threshold):
-    check_if_sparse(param, space_type)
-    int_param = nevergrad.p.Scalar(
-              init=param.default, lower=low, upper=high
-            ).set_integer_casting()
-  elif 'log' in space_type:
-    assert(log_threshold >= 0)
-    assert(values_num > MAX_VALUES_NUM_CATEGORICAL)
-    assert(high > log_threshold)
-    print('Log mode for Nevergrad variable, ' + str(param))
-    if low == 0: # 0 is prohibited in log mode:
-      low = 1
-      if param.default == 0:
-        param.default = 1
-      print('New low value is ' + str(low) + ' ; 0 is not allowed in Log mode')
-    int_param =  nevergrad.p.Log(
-      init=param.default, lower=low, upper=high
-    ).set_integer_casting()
+  int_param = nevergrad.p.TransitionChoice(param.values)
   assert(int_param != None)
-  assert(low <= param.default and param.default <= high)
   return int_param
-
-# Max parameters values are:
-# [2 3] [25 100 200] [1000 8192 10000] [32768 1000000 100000000 1073741824] [2147483647]
-# So threshold for Log=True are : > 3, > 200, > 10000, > 1073741824
-def log_threshold_from_space_type(space_type : str):
-  assert('log' in space_type)
-  log_threshold = -1
-  if '1' in space_type:
-    log_threshold = 3
-  elif '2' in space_type:
-    log_threshold = 200
-  elif '3' in space_type:
-    log_threshold = 10000
-  elif '4' in space_type:
-    log_threshold = 1073741824
-  assert(log_threshold >= 0)
-  return log_threshold
 
 # Main function:
 if __name__ == '__main__':
@@ -764,13 +712,15 @@ if __name__ == '__main__':
     print(cnf)
   # Read parameters and their values:
   params = read_pcs(param_file_name)
+  print('Parameters :')
+  for p in params:
+    print(str(p))
   # Force the seed depend solver, pcs name, CNFs names, and user's seed, 
   # Algorithm index is not used here to have same seeds for all algorithms for comparison.
   all_params_string = ''
   for p in params:
-    #print(p)
     values_string = [str(x) for x in p.values]
-    all_params_string += p.name + ':' + "".join(values_string)
+    all_params_string += p.name + '_' + p.type + ':' + "".join(values_string)
   #print('all_params_string : ' + all_params_string)
   basenames_cnfs = [os.path.basename(name) for name in cnfs]
   seed_string = os.path.basename(solver_name) + "".join(basenames_cnfs) + all_params_string
@@ -790,7 +740,7 @@ if __name__ == '__main__':
   random_str += '_' + op.opt_alg
   print("The randomly generated string for algorithm " + op.opt_alg + " is : " + str(random_str))
   assert(len(solver_name) > 0)
-  new_solver_name = create_solver_copy(solver_name, op.space_type, random_str)
+  new_solver_name = create_solver_copy(solver_name, random_str)
   print('Solver name is changed to ' + new_solver_name)
   op.solver_name = new_solver_name
   # Print the final options:
@@ -826,16 +776,12 @@ if __name__ == '__main__':
   # At least 10 and at most 30 initial points, by default it is 10 % of the max points lim.
   init_points_num = max(10, min(30, op.max_points // 10))
   print('init_points_num for ask-and-tell algorithm : ' + str(init_points_num))
-  log_threshold = -1
-  if 'log' in op.space_type:
-    log_threshold = log_threshold_from_space_type(op.space_type)
-  print('log_threshold : ' + str(log_threshold))
   optuna_search_space = {}
   # Initialize optimizer if needed:
   if 'Optuna' in op.opt_alg:
     # Form the search space - all variables with proper distributions:
-    for param in params:
-      optuna_search_space[param.name] = optuna_var(param, op.space_type, log_threshold)
+    for p in params:
+      optuna_search_space[p.name] = optuna_var(p)
     if op.opt_alg == 'Optuna-TPE':
       sampler = optuna.samplers.TPESampler(n_startup_trials=init_points_num, multivariate=True, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
@@ -848,8 +794,8 @@ if __name__ == '__main__':
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
   elif 'Nevergrad' in op.opt_alg:
     kwargs = dict()
-    for param in params:
-      kwargs[param.name] = nevegrad_var(param, op.space_type, log_threshold)
+    for p in params:
+      kwargs[p.name] = nevegrad_var(p)
     parametrization = nevergrad.p.Instrumentation(**kwargs)
     assert(parametrization != None)
     #print(parametrization)
@@ -890,8 +836,15 @@ if __name__ == '__main__':
   # If runtime on default point is given, mark it as finished:
   point_tuple = tuple(def_point)
   # Add the default point to Optuna's queue and ask() this point:
-  trial_params = {param.name: val for param, val in zip(params, def_point)}
   if 'Optuna' in op.opt_alg:
+    trial_params = {}
+    for param, val in zip(params, def_point):
+      if param.type == 'ordinal':
+        assert(val in param.values)
+        trial_params[param.name] = param.values.index(val) # value to index in ordinal mode
+      else:
+        assert(param.type == 'categorical')
+        trial_params[param.name] = val
     assert(len(trial_params) == len(def_point))
     optuna_study.enqueue_trial(trial_params)
     optuna_trial = optuna_study.ask(optuna_search_space)
@@ -899,6 +852,7 @@ if __name__ == '__main__':
     pnt = point_from_optuna_trial(optuna_trial, params)
   elif 'Nevergrad' in op.opt_alg:
     # Give the default point and ask() for it:
+    trial_params = {param.name: val for param, val in zip(params, def_point)}
     nevergrad_optimizer.suggest(**trial_params)
     nevergrad_trial = nevergrad_optimizer.ask()
   # If time for default point is given, update penalty sum time:
@@ -940,7 +894,7 @@ if __name__ == '__main__':
     elapsed_time = round(time.time() - start_time, 2)
     print('Elapsed ' + str(elapsed_time) + ' sec')
     # Ask for a new point:
-    point_to_process = ask_point(params, op, log_threshold)
+    point_to_process = ask_point(params, op)
     # Check the point's status:
     tuple_point = tuple(point_to_process)
     #print(tuple_point)
