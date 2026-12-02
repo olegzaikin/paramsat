@@ -13,7 +13,7 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.2.7'
+version = '0.2.8'
 
 # Like in ParamILS, give BOUND_MULTIPLIER x t time where t is the current best time:
 BOUND_MULTIPLIER = 2
@@ -44,14 +44,6 @@ optuna_study = None
 optuna_trial = None
 nevergrad_trial = None
 nevergrad_optimizer = None
-
-optalg_indices = {
-    "Optuna-TPE" : 0,
-    "Optuna-HillClimbing" : 1,
-    "Nevergrad-PortfolioDiscreteOnePlusOne" : 2,
-    "Nevergrad-DiscreteOnePlusOne" : 3,
-    "Nevergrad-NGOpt" : 4
-}
 
 # Point status:
 class PointStatus(Enum):
@@ -122,9 +114,9 @@ class Options:
 				tmp = p.split('-optalg=')[1]
 				tmp = tmp.replace("'", "")
 				self.opt_alg = tmp.replace('"', '')
-				assert(self.opt_alg in ["Optuna-TPE", "Optuna-HillClimbing",\
+				assert(self.opt_alg in ["Optuna-TPE", "Optuna-HillClimbing", "Optuna-CatCMA", "Optuna-DE",\
                                 "Nevergrad-PortfolioDiscreteOnePlusOne", "Nevergrad-DiscreteOnePlusOne",\
-                                "Nevergrad-NGOpt"])
+                                ])
 			if '-defobj=' in p:
 				self.def_point_time = math.ceil(float(p.split('-defobj=')[1]))
 			if '-maxpoints=' in p:
@@ -143,16 +135,15 @@ class Options:
 def print_usage():
   print('Usage : ' + script_name + ' solver solver-parameters cnfs-dir [Options]')
   print('  Options :\n' +\
-  '  -optalg=[Optuna-TPE, Optina-HillClimbing,' + '\n' +\
-  '           Nevergrad-PortfolioDiscreteOnePlusOne, Nevergrad-DiscreteOnePlusOne, Nevergrad-NGOpt]' + '\n' +\
+  '  -optalg=[Optuna-TPE, Optuna-HillClimbing, Optuna-CatCMA, Optuna-DE' + '\n' +\
+  '           Nevergrad-PortfolioDiscreteOnePlusOne, Nevergrad-DiscreteOnePlusOne]' + '\n' +\
   '     (default : "Optuna-TPE") type of optimization algorithm' + '\n' +\
   '  -defobj=<float>        - (default : -1)    objective funtion value for the default point' + '\n' +\
   '  -maxpoints=<int>       - (default : 1000)  maximum number of points to process' + '\n' +\
   '  -maxtime=<int>         - (default : 86400) maximum script wall time' + '\n' +\
   '  -maxsolvertime=<int>   - (default : -1)    maximum SAT solver runtime' + '\n' +\
   '  -seed=<int>            - (default : 0)     seed for pseudorandom generator' + '\n' +\
-  '  --solving              - (default : off)   solving mode' + '\n' +\
-  'NB: Points from the -pointsfile are used along with those which are generated.')
+  '  --solving              - (default : off)   solving mode' + '\n')
 
 # Read SAT solver's parameters.
 # Example:
@@ -176,17 +167,17 @@ def read_pcs(param_file_name : str):
       else:
         prm.type = 'categorical'
       defstr = line.split('[')[1].split(']')[0]
-      assert(defstr.isnumeric())
+      assert(defstr.lstrip('-').isnumeric())
       prm.default = int(defstr)
       lst = line.split('{')[1].split('}')[0].replace(' ', '')
       valuesstr = lst.split(',')
       assert(len(lst) >= 2)
       for x in valuesstr:
-        assert(x.isnumeric())
+        assert(x.lstrip('-').isnumeric())
         prm.values.append(int(x))
       assert(len(prm.values) >= 2)
       for val in prm.values:
-        assert(val in ['true', 'false'] or isinstance(val, int))
+        assert(isinstance(val, int))
       assert(prm.default in prm.values)
       assert(prm.values[0] <= prm.default <= prm.values[-1])
       params.append(prm)
@@ -231,11 +222,6 @@ def create_solver_copy(solver_name : str, random_str : str):
   subprocess.run(sys_str, shell=True)
   return new_solver_name
 
-# Whether two given points are equal:
-def equalparamval(paramname : str, point1 : list, point2 : list, inddict : dict):
-  assert(paramname in inddict)
-  return point1[inddict[paramname]] == point2[inddict[paramname]]
-
 # Get a point (array of values) from Optuna trial:
 def point_from_optuna_trial(optuna_trial, params : list):
   #return [optuna_trial.params[p.name] for p in params]
@@ -262,7 +248,7 @@ def ask_point(params : list, op : Options):
   global nevergrad_trial
   assert(len(best_point) == len(params))
   new_point = None
-  if 'Optuna' in op.opt_alg: # Optuna-TPE, Optuna-HillCLimbing
+  if 'Optuna' in op.opt_alg: # Optuna-TPE, Optuna-HillCLimbing, Optuna-DE
     # Check whether Optuna initializatoin was done:
     assert(type(optuna_study) != types.NoneType)
     # Take a new point from Optuna.
@@ -659,7 +645,7 @@ def optuna_var(param : Param):
   assert(len(param.values) >= 2)
   assert(param.values[0] <= param.default and param.default <= param.values[-1])
   opt_var = None
-  # If 10 values and lower, always use categorical distribution:
+  # Categorical for variables with few values, otherwise ordinal:
   if param.type == 'categorical':
     opt_var = optuna.distributions.CategoricalDistribution(param.values)
   elif param.type == 'ordinal':
@@ -783,6 +769,14 @@ if __name__ == '__main__':
       # neighbor_size can be also changed here:
       sampler = mod.HillClimbingSampler(search_space=optuna_search_space, max_restarts=op.max_points, seed=op.seed) 
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
+    elif op.opt_alg == 'Optuna-CatCMA':
+      mod = optunahub.load_module("samplers/catcma")
+      sampler = mod.CatCmaSampler(search_space=optuna_search_space, consider_pruned_trials=True, seed=op.seed)
+      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
+    elif op.opt_alg == 'Optuna-DE':
+      mod = optunahub.load_module("samplers/differential_evolution")
+      sampler = mod.DESampler(search_space=optuna_search_space, seed=op.seed)
+      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
   elif 'Nevergrad' in op.opt_alg:
     kwargs = dict()
     for p in params:
@@ -802,12 +796,6 @@ if __name__ == '__main__':
       )
     elif op.opt_alg == 'Nevergrad-DiscreteOnePlusOne':
       nevergrad_optimizer = nevergrad.optimizers.DiscreteOnePlusOne(
-        parametrization=parametrization,
-        budget=budget,
-        num_workers=1  # Sequential ask-and-tell
-      )
-    elif op.opt_alg == 'Nevergrad-NGOpt':
-       nevergrad_optimizer = nevergrad.optimizers.NGOpt(
         parametrization=parametrization,
         budget=budget,
         num_workers=1  # Sequential ask-and-tell
