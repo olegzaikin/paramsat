@@ -13,7 +13,7 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.2.6'
+version = '0.2.7'
 
 # Like in ParamILS, give BOUND_MULTIPLIER x t time where t is the current best time:
 BOUND_MULTIPLIER = 2
@@ -146,7 +146,6 @@ def print_usage():
   '  -optalg=[Optuna-TPE, Optina-HillClimbing,' + '\n' +\
   '           Nevergrad-PortfolioDiscreteOnePlusOne, Nevergrad-DiscreteOnePlusOne, Nevergrad-NGOpt]' + '\n' +\
   '     (default : "Optuna-TPE") type of optimization algorithm' + '\n' +\
-  '  -spacetype=<string>    - (default : categ) categ|interval|log1|log2|log3|log4' + '\n' +\
   '  -defobj=<float>        - (default : -1)    objective funtion value for the default point' + '\n' +\
   '  -maxpoints=<int>       - (default : 1000)  maximum number of points to process' + '\n' +\
   '  -maxtime=<int>         - (default : 86400) maximum script wall time' + '\n' +\
@@ -154,16 +153,6 @@ def print_usage():
   '  -seed=<int>            - (default : 0)     seed for pseudorandom generator' + '\n' +\
   '  --solving              - (default : off)   solving mode' + '\n' +\
   'NB: Points from the -pointsfile are used along with those which are generated.')
-
-# Convert string to int if not Boolean:
-def convert_if_int(x : str):
-  if x == 'true':
-    return 1
-  elif x == 'false':
-    return 0
-  else:
-    assert(x.isnumeric())
-    return int(x)
 
 # Read SAT solver's parameters.
 # Example:
@@ -187,12 +176,14 @@ def read_pcs(param_file_name : str):
       else:
         prm.type = 'categorical'
       defstr = line.split('[')[1].split(']')[0]
-      prm.default = convert_if_int(defstr)
+      assert(defstr.isnumeric())
+      prm.default = int(defstr)
       lst = line.split('{')[1].split('}')[0].replace(' ', '')
       valuesstr = lst.split(',')
       assert(len(lst) >= 2)
       for x in valuesstr:
-        prm.values.append(convert_if_int(x))
+        assert(x.isnumeric())
+        prm.values.append(int(x))
       assert(len(prm.values) >= 2)
       for val in prm.values:
         assert(val in ['true', 'false'] or isinstance(val, int))
