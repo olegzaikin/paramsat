@@ -13,7 +13,7 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.2.8'
+version = '0.2.9'
 
 # Like in ParamILS, give BOUND_MULTIPLIER x t time where t is the current best time:
 BOUND_MULTIPLIER = 2
@@ -287,11 +287,8 @@ def ask_point(params : list, op : Options):
         # Here tell() is needed since each ask() must be paired with tell():
         repeated_pnt = generated_points[point_tuple]
         assert(repeated_pnt.status == PointStatus.FINISHED or repeated_pnt.status == PointStatus.INTERRUPTED)
-        # In case interrupted points are given from outside the program:
-        if repeated_pnt.status == PointStatus.INTERRUPTED:
-          repeated_value = len(cnfs) * op.max_solver_time * BOUND_MULTIPLIER
-        else:
-          repeated_value = repeated_pnt.value
+        repeated_value = repeated_pnt.value
+        assert(repeated_value >= 0)
         nevergrad_optimizer.tell(nevergrad_trial, repeated_value)
         skipped_points_num += 1
         print('Same point again, skip it.')
@@ -524,8 +521,12 @@ def collect_result(res : tuple):
     # Calculate a 2 x cur-best-time penalty for interuupted points as in ParamILS and SMAC:
     assert(best_sum_time >= 0)
     assert(BOUND_MULTIPLIER >= 1)
-    penalty_sum_time = round(best_sum_time * CNF_PENALTY_INTERR, 2)
-    assert(penalty_sum_time > 0)
+    # Stationary, on the same scale as the summed objective.
+    # The cost of a capped point is the lower bound (best_sum_time * BOUND_MULTIPLIER)
+    # unless it already accumulated a higher cost (e.g., from PAR10 timeouts)
+    penalty_sum_time = max(cur_sum_time, best_sum_time * BOUND_MULTIPLIER)
+    penalty_sum_time = round(penalty_sum_time, 2)
+    assert(penalty_sum_time > 0 and penalty_sum_time > best_sum_time)
     generated_points[tuple_point] = PointResult(PointStatus.INTERRUPTED, penalty_sum_time)
     tell_time = penalty_sum_time
   assert(tell_time >= 0)
@@ -542,9 +543,6 @@ def collect_result(res : tuple):
     assert(type(nevergrad_trial) != types.NoneType)
     # Nevegrad can not mark a point as PRUNED like Optuna, so
     # give an actual function value (penalized if interrupted);
-    if is_interrupted_point:
-      # Stationary, on the same scale as the summed objective.
-      tell_time = len(cnfs) * op.max_solver_time * BOUND_MULTIPLIER
     nevergrad_optimizer.tell(nevergrad_trial, tell_time)
   assert(best_sum_time >= 0)
 
@@ -835,6 +833,7 @@ if __name__ == '__main__':
     nevergrad_optimizer.suggest(**trial_params)
     nevergrad_trial = nevergrad_optimizer.ask()
   # If time for default point is given, update penalty sum time:
+  default_sum_time = round(default_sum_time, 2)
   if default_sum_time > 0:
     generated_points[point_tuple] = PointResult(PointStatus.FINISHED, default_sum_time)
     print('The default point is given, so it is marked as finished.')

@@ -1,8 +1,9 @@
 timelim=43200
-pointslim=50000
-for alg in Optuna-TPE Optuna-HillClimbing Nevergrad-PortfolioDiscreteOnePlusOne Nevergrad-DiscreteOnePlusOne Nevergrad-NGOpt
+pointslim=10000
+pcsfile="./kissat4.0.1_reduced_new.pcs"
+for alg in Optuna-TPE Optuna-HillClimbing Optuna-CatCMA Optuna-DE Nevergrad-PortfolioDiscreteOnePlusOne Nevergrad-DiscreteOnePlusOne
 do
     echo $alg
-    python3 ./bbo_param_solver.py ./kissat4.0.1_quiet ./kissat4.0.1_reduced.pcs ./cnfs_easy/ -optalg=${alg} -seed=0 -maxpoints=${pointslim} -maxtime=$timelim &> out_${alg} &
+    python3 ./bbo_param_solver.py ./kissat4.0.1_quiet $pcsfile ./cnfs_easy/ -optalg=${alg} -seed=0 -maxpoints=${pointslim} -maxtime=$timelim &> out_12h_${alg} &
     sleep 1
 done 
