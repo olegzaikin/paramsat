@@ -13,10 +13,10 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.2.10'
+version = '0.2.11'
 
 # Like in ParamILS, give BOUND_MULTIPLIER x t time where t is the current best time:
-BOUND_MULTIPLIER = 2
+BOUND_MULTIPLIER = 2.0
 # A penalty coefficient for interrupted CNFs and points:
 CNF_PENALTY_INTERR = 10 # PAR10 as in ParamILS and SMAC
 
@@ -444,7 +444,7 @@ def calc_obj(point : list):
     # If at least one CNF is not yet processed:
     if cnf_num < len(cnfs):
       # If the current value is already worse than the best one
-      if best_sum_time > 0 and cur_sum_time >= best_sum_time * BOUND_MULTIPLIER:
+      if best_sum_time > 0 and cur_sum_time > best_sum_time * BOUND_MULTIPLIER:
         print('Current obj func value ' + str(round(cur_sum_time, 2)) + ' is already worse than ' + \
           str(BOUND_MULTIPLIER) + 'x ' + str(best_sum_time))
         print('Break after processing ' + str(cnf_num) + ' CNFs out of ' + str(len(cnfs)))
@@ -463,6 +463,7 @@ def calc_obj(point : list):
     is_interrupted_point = True
     # Tell Optuna the intermediate result for a point that will be soon PRUNEd:
     if 'Optuna' in op.opt_alg:
+      assert(cnf_num >= 0)
       optuna_trial.report(cur_sum_time, step=cnf_num)
   #print('Obj func value : ' + str(cur_sum_time))
   cur_sum_time = round(cur_sum_time, 2)
@@ -528,7 +529,7 @@ def collect_result(res : tuple):
   else:
     # Calculate a 2 x cur-best-time penalty for interuupted points as in ParamILS and SMAC:
     assert(best_sum_time >= 0)
-    assert(BOUND_MULTIPLIER >= 1)
+    assert(BOUND_MULTIPLIER >= 1.0)
     # Stationary, on the same scale as the summed objective.
     # The cost of a capped point is the lower bound (best_sum_time * BOUND_MULTIPLIER)
     # unless it already accumulated a higher cost (e.g., from PAR10 timeouts)
@@ -679,7 +680,6 @@ if __name__ == '__main__':
   solver_name = sys.argv[1]
   param_file_name = sys.argv[2]
   cnfs_dir_name = sys.argv[3]
-  print('BOUND_MULTIPLIER : ' + str(BOUND_MULTIPLIER))
   print('solver_name      : ' + solver_name)
   print('param_file_name  : ' + param_file_name)
   print('cnfs_dir_name    : ' + cnfs_dir_name)
@@ -766,23 +766,29 @@ if __name__ == '__main__':
     for p in params:
       optuna_search_space[p.name] = optuna_var(p)
     if op.opt_alg == 'Optuna-TPE':
+      BOUND_MULTIPLIER = 2.0
       sampler = optuna.samplers.TPESampler(n_startup_trials=init_points_num, multivariate=True, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
     elif op.opt_alg == 'Optuna-CMA':
+      BOUND_MULTIPLIER = 2.0
       # with_margin=False by default
       sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, consider_pruned_trials=True, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
     elif op.opt_alg == 'Optuna-CMAwM':
+      BOUND_MULTIPLIER = 2.0
       sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, with_margin=True, consider_pruned_trials=True, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
     elif op.opt_alg == 'Optuna-CMAwS':
+      BOUND_MULTIPLIER = 2.0
       sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, use_separable_cma=True, consider_pruned_trials=True, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
     elif op.opt_alg == 'Optuna-QMC':
+      BOUND_MULTIPLIER = 1.0
       sampler = optuna.samplers.QMCSampler(scramble=True, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
     # optunahub:
     elif op.opt_alg == 'Optuna-DE':
+      BOUND_MULTIPLIER = 2.0
       mod = optunahub.load_module("samplers/differential_evolution")
       sampler = mod.DESampler(search_space=optuna_search_space, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
@@ -798,42 +804,49 @@ if __name__ == '__main__':
     # so op.max_points must be an upper bound (say, 100 thousand):
     budget = op.max_points if op.max_points > 0 else None
     if op.opt_alg == 'Nevergrad-DiscreteOnePlusOne':
-          nevergrad_optimizer = nevergrad.optimizers.DiscreteOnePlusOne(
-            parametrization=parametrization,
-            budget=budget,
-            num_workers=1  # Sequential ask-and-tell
-          )
+      BOUND_MULTIPLIER = 1.0
+      nevergrad_optimizer = nevergrad.optimizers.DiscreteOnePlusOne(
+        parametrization=parametrization,
+        budget=budget,
+        num_workers=1  # Sequential ask-and-tell
+      )
     elif op.opt_alg == 'Nevergrad-PortfolioDiscreteOnePlusOne':
+      BOUND_MULTIPLIER = 1.0
       nevergrad_optimizer = nevergrad.optimizers.PortfolioDiscreteOnePlusOne(
         parametrization=parametrization,
         budget=budget,
         num_workers=1  # Sequential ask-and-tell
       )
     elif op.opt_alg == 'Nevergrad-DoubleFastGADiscreteOnePlusOne':
+      BOUND_MULTIPLIER = 1.0
       nevergrad_optimizer = nevergrad.optimizers.DoubleFastGADiscreteOnePlusOne(
         parametrization=parametrization,
         budget=budget,
         num_workers=1  # Sequential ask-and-tell
       )
     elif op.opt_alg == 'Nevergrad-AdaptiveDiscreteOnePlusOne':
+      BOUND_MULTIPLIER = 1.0
       nevergrad_optimizer = nevergrad.optimizers.AdaptiveDiscreteOnePlusOne(
         parametrization=parametrization,
         budget=budget,
         num_workers=1  # Sequential ask-and-tell
       )
     elif op.opt_alg == 'Nevergrad-DiscreteBSOOnePlusOne':
+      BOUND_MULTIPLIER = 1.0
       nevergrad_optimizer = nevergrad.optimizers.DiscreteBSOOnePlusOne(
         parametrization=parametrization,
         budget=budget,
         num_workers=1  # Sequential ask-and-tell
       )
     elif op.opt_alg == 'Nevergrad-DiscreteDoerrOnePlusOne':
+      BOUND_MULTIPLIER = 1.0
       nevergrad_optimizer = nevergrad.optimizers.DiscreteDoerrOnePlusOne(
         parametrization=parametrization,
         budget=budget,
         num_workers=1  # Sequential ask-and-tell
       )
     assert(nevergrad_optimizer != None)
+  print('BOUND_MULTIPLIER : ' + str(BOUND_MULTIPLIER))
   updates_num = 0
   max_instance_time_best_point = -1
   skipped_points_num = 0
