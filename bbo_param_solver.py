@@ -13,7 +13,7 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.2.9'
+version = '0.2.10'
 
 # Like in ParamILS, give BOUND_MULTIPLIER x t time where t is the current best time:
 BOUND_MULTIPLIER = 2
@@ -70,7 +70,7 @@ class Param:
     self.name = ''
     self.default = -1
     self.values = []
-    self.type = "categorical"
+    self.type = "ordinal"
   def __str__(self):
     s = self.name + ' type : ' + self.type + ' ; default : ' + str(self.default) + ' ; values : ['
     for x in self.values:
@@ -114,8 +114,14 @@ class Options:
 				tmp = p.split('-optalg=')[1]
 				tmp = tmp.replace("'", "")
 				self.opt_alg = tmp.replace('"', '')
-				assert(self.opt_alg in ["Optuna-TPE", "Optuna-HillClimbing", "Optuna-CatCMA", "Optuna-DE",\
-                                "Nevergrad-PortfolioDiscreteOnePlusOne", "Nevergrad-DiscreteOnePlusOne",\
+				assert(self.opt_alg in ["Optuna-TPE", "Optuna-CMA", "Optuna-CMAwM",\
+                                "Optuna-CMAwS", "Optuna-QMC", "Optuna-DE",\
+                                "Nevergrad-PortfolioDiscreteOnePlusOne",\
+                                "Nevergrad-DiscreteOnePlusOne",\
+                                "Nevergrad-DoubleFastGADiscreteOnePlusOne",\
+                                "Nevergrad-AdaptiveDiscreteOnePlusOne",\
+                                "Nevergrad-DiscreteBSOOnePlusOne",\
+                                "Nevergrad-DiscreteDoerrOnePlusOne"
                                 ])
 			if '-defobj=' in p:
 				self.def_point_time = math.ceil(float(p.split('-defobj=')[1]))
@@ -135,8 +141,11 @@ class Options:
 def print_usage():
   print('Usage : ' + script_name + ' solver solver-parameters cnfs-dir [Options]')
   print('  Options :\n' +\
-  '  -optalg=[Optuna-TPE, Optuna-HillClimbing, Optuna-CatCMA, Optuna-DE' + '\n' +\
-  '           Nevergrad-PortfolioDiscreteOnePlusOne, Nevergrad-DiscreteOnePlusOne]' + '\n' +\
+  '  -optalg=[Optuna-TPE, Optuna-CMA, Optuna-CMAwM,' + '\n' +\
+  '           Optuna-CMAwS, Optuna-QMC, Optuna-DE,' + '\n' +\
+  '           Nevergrad-DiscreteOnePlusOne, Nevergrad-PortfolioDiscreteOnePlusOne,' + '\n' +\
+  '           Nevergrad-DoubleFastGADiscreteOnePlusOne, Nevergrad-AdaptiveDiscreteOnePlusOne' + '\n' +\
+  '           Nevergrad-DiscreteBSOOnePlusOne, Nevergrad-DiscreteDoerrOnePlusOne]' + '\n' +\
   '     (default : "Optuna-TPE") type of optimization algorithm' + '\n' +\
   '  -defobj=<float>        - (default : -1)    objective funtion value for the default point' + '\n' +\
   '  -maxpoints=<int>       - (default : 1000)  maximum number of points to process' + '\n' +\
@@ -162,9 +171,8 @@ def read_pcs(param_file_name : str):
       assert(len(words) > 2)
       prm = Param()
       prm.name = words[0]
-      if words[1] == 'ordinal':
-        prm.type = 'ordinal'
-      else:
+      # ordinal by default, but can be changed to categorical
+      if words[1] == 'categorical':
         prm.type = 'categorical'
       defstr = line.split('[')[1].split(']')[0]
       assert(defstr.lstrip('-').isnumeric())
@@ -248,7 +256,7 @@ def ask_point(params : list, op : Options):
   global nevergrad_trial
   assert(len(best_point) == len(params))
   new_point = None
-  if 'Optuna' in op.opt_alg: # Optuna-TPE, Optuna-HillCLimbing, Optuna-DE
+  if 'Optuna' in op.opt_alg:
     # Check whether Optuna initializatoin was done:
     assert(type(optuna_study) != types.NoneType)
     # Take a new point from Optuna.
@@ -760,17 +768,20 @@ if __name__ == '__main__':
     if op.opt_alg == 'Optuna-TPE':
       sampler = optuna.samplers.TPESampler(n_startup_trials=init_points_num, multivariate=True, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
-    elif op.opt_alg == 'Optuna-HillClimbing':
-      mod = optunahub.load_module("samplers/hill_climbing")
-      # Set the limit of restarts to the limit of points to stay in HillClimbing mode,
-      # otherwise HillClimbing can switch to Random search.
-      # neighbor_size can be also changed here:
-      sampler = mod.HillClimbingSampler(search_space=optuna_search_space, max_restarts=op.max_points, seed=op.seed) 
+    elif op.opt_alg == 'Optuna-CMA':
+      # with_margin=False by default
+      sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, consider_pruned_trials=True, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
-    elif op.opt_alg == 'Optuna-CatCMA':
-      mod = optunahub.load_module("samplers/catcma")
-      sampler = mod.CatCmaSampler(search_space=optuna_search_space, consider_pruned_trials=True, seed=op.seed)
+    elif op.opt_alg == 'Optuna-CMAwM':
+      sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, with_margin=True, consider_pruned_trials=True, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
+    elif op.opt_alg == 'Optuna-CMAwS':
+      sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, use_separable_cma=True, consider_pruned_trials=True, seed=op.seed)
+      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
+    elif op.opt_alg == 'Optuna-QMC':
+      sampler = optuna.samplers.QMCSampler(scramble=True, seed=op.seed)
+      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
+    # optunahub:
     elif op.opt_alg == 'Optuna-DE':
       mod = optunahub.load_module("samplers/differential_evolution")
       sampler = mod.DESampler(search_space=optuna_search_space, seed=op.seed)
@@ -786,14 +797,38 @@ if __name__ == '__main__':
     # If budget is not None, than at most budget points will be processed,
     # so op.max_points must be an upper bound (say, 100 thousand):
     budget = op.max_points if op.max_points > 0 else None
-    if op.opt_alg == 'Nevergrad-PortfolioDiscreteOnePlusOne':
+    if op.opt_alg == 'Nevergrad-DiscreteOnePlusOne':
+          nevergrad_optimizer = nevergrad.optimizers.DiscreteOnePlusOne(
+            parametrization=parametrization,
+            budget=budget,
+            num_workers=1  # Sequential ask-and-tell
+          )
+    elif op.opt_alg == 'Nevergrad-PortfolioDiscreteOnePlusOne':
       nevergrad_optimizer = nevergrad.optimizers.PortfolioDiscreteOnePlusOne(
         parametrization=parametrization,
         budget=budget,
         num_workers=1  # Sequential ask-and-tell
       )
-    elif op.opt_alg == 'Nevergrad-DiscreteOnePlusOne':
-      nevergrad_optimizer = nevergrad.optimizers.DiscreteOnePlusOne(
+    elif op.opt_alg == 'Nevergrad-DoubleFastGADiscreteOnePlusOne':
+      nevergrad_optimizer = nevergrad.optimizers.DoubleFastGADiscreteOnePlusOne(
+        parametrization=parametrization,
+        budget=budget,
+        num_workers=1  # Sequential ask-and-tell
+      )
+    elif op.opt_alg == 'Nevergrad-AdaptiveDiscreteOnePlusOne':
+      nevergrad_optimizer = nevergrad.optimizers.AdaptiveDiscreteOnePlusOne(
+        parametrization=parametrization,
+        budget=budget,
+        num_workers=1  # Sequential ask-and-tell
+      )
+    elif op.opt_alg == 'Nevergrad-DiscreteBSOOnePlusOne':
+      nevergrad_optimizer = nevergrad.optimizers.DiscreteBSOOnePlusOne(
+        parametrization=parametrization,
+        budget=budget,
+        num_workers=1  # Sequential ask-and-tell
+      )
+    elif op.opt_alg == 'Nevergrad-DiscreteDoerrOnePlusOne':
+      nevergrad_optimizer = nevergrad.optimizers.DiscreteDoerrOnePlusOne(
         parametrization=parametrization,
         budget=budget,
         num_workers=1  # Sequential ask-and-tell
