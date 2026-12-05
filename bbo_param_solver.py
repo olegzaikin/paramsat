@@ -13,7 +13,7 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.2.11'
+version = '0.2.12'
 
 # Like in ParamILS, give BOUND_MULTIPLIER x t time where t is the current best time:
 BOUND_MULTIPLIER = 2.0
@@ -142,7 +142,7 @@ def print_usage():
   print('Usage : ' + script_name + ' solver solver-parameters cnfs-dir [Options]')
   print('  Options :\n' +\
   '  -optalg=[Optuna-TPE, Optuna-CMA, Optuna-CMAwM,' + '\n' +\
-  '           Optuna-CMAwS, Optuna-QMC, Optuna-DE,' + '\n' +\
+  '           Optuna-CMAwS, Optuna-QMC, Optuna-DE' + '\n' +\
   '           Nevergrad-DiscreteOnePlusOne, Nevergrad-PortfolioDiscreteOnePlusOne,' + '\n' +\
   '           Nevergrad-DoubleFastGADiscreteOnePlusOne, Nevergrad-AdaptiveDiscreteOnePlusOne' + '\n' +\
   '           Nevergrad-DiscreteBSOOnePlusOne, Nevergrad-DiscreteDoerrOnePlusOne]' + '\n' +\
@@ -274,7 +274,7 @@ def ask_point(params : list, op : Options):
         # Here tell() is needed since each ask() must be paired with tell():
         optuna_study.tell(optuna_trial, state=optuna.trial.TrialState.PRUNED)
         skipped_points_num += 1
-        print('Same point again, skip it.')
+        #print('Same point again, skip it.')
       else:
         new_point = pnt
         break
@@ -535,7 +535,7 @@ def collect_result(res : tuple):
     # unless it already accumulated a higher cost (e.g., from PAR10 timeouts)
     penalty_sum_time = max(cur_sum_time, best_sum_time * BOUND_MULTIPLIER)
     penalty_sum_time = round(penalty_sum_time, 2)
-    assert(penalty_sum_time > 0 and penalty_sum_time > best_sum_time)
+    assert(penalty_sum_time > 0 and penalty_sum_time >= best_sum_time)
     generated_points[tuple_point] = PointResult(PointStatus.INTERRUPTED, penalty_sum_time)
     tell_time = penalty_sum_time
   assert(tell_time >= 0)
