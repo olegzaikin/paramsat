@@ -550,7 +550,7 @@ def collect_result(res : tuple):
   # Tell Nevergrad the objective function value:
   elif 'Nevergrad' in op.opt_alg:
     assert(type(nevergrad_trial) != types.NoneType)
-    # Nevegrad can not mark a point as PRUNED like Optuna, so
+    # nevergrad can not mark a point as PRUNED like Optuna, so
     # give an actual function value (penalized if interrupted);
     nevergrad_optimizer.tell(nevergrad_trial, tell_time)
   assert(best_sum_time >= 0)
@@ -686,8 +686,8 @@ def optuna_var(param : Param):
   assert(opt_var != None)
   return opt_var
 
-# Make a parameter-variable for Nevegrad's search space:
-def nevegrad_var(param : Param):
+# Make a parameter-variable for nevergrad's search space:
+def nevergrad_var(param : Param):
   assert(len(param.values) >= 2)
   assert(param.values[0] <= param.default and param.default <= param.values[-1])
   int_param = None
@@ -743,7 +743,7 @@ if __name__ == '__main__':
   print('Updated seed : ' + str(op.seed))
   # random is used in the script:
   random.seed(op.seed)
-  # np.random is used by Nevegrad:
+  # np.random is used by nevergrad:
   np.random.seed(op.seed)
   random_str = ''.join(random.choices(string.ascii_uppercase + string.digits, k = 10))
   random_str += '_' + op.opt_alg
@@ -820,7 +820,7 @@ if __name__ == '__main__':
   elif 'Nevergrad' in op.opt_alg:
     kwargs = dict()
     for p in params:
-      kwargs[p.name] = nevegrad_var(p)
+      kwargs[p.name] = nevergrad_var(p)
     parametrization = nevergrad.p.Instrumentation(**kwargs)
     assert(parametrization != None)
     #print(parametrization)
@@ -983,7 +983,7 @@ if __name__ == '__main__':
 
   # Print trials statistics:
   if optuna_study != None:
-    print_optuna_statistic()
+    print_optuna_statistics()
   elif nevergrad_optimizer != None:
     print_nevergrad_trials()
 
