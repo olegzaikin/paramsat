@@ -13,7 +13,7 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.2.12'
+version = '0.2.13'
 
 # Like in ParamILS, give BOUND_MULTIPLIER x t time where t is the current best time:
 BOUND_MULTIPLIER = 2.0
@@ -114,8 +114,8 @@ class Options:
 				tmp = p.split('-optalg=')[1]
 				tmp = tmp.replace("'", "")
 				self.opt_alg = tmp.replace('"', '')
-				assert(self.opt_alg in ["Optuna-TPE", "Optuna-CMA", "Optuna-CMAwM",\
-                                "Optuna-CMAwS", "Optuna-QMC", "Optuna-DE",\
+				assert(self.opt_alg in ["Optuna-TPE", "Optuna-CMA", "Optuna-CMAprun", \
+                                "Optuna-CMAwM", "Optuna-CMAwS", "Optuna-QMC",\
                                 "Nevergrad-PortfolioDiscreteOnePlusOne",\
                                 "Nevergrad-DiscreteOnePlusOne",\
                                 "Nevergrad-DoubleFastGADiscreteOnePlusOne",\
@@ -141,8 +141,8 @@ class Options:
 def print_usage():
   print('Usage : ' + script_name + ' solver solver-parameters cnfs-dir [Options]')
   print('  Options :\n' +\
-  '  -optalg=[Optuna-TPE, Optuna-CMA, Optuna-CMAwM,' + '\n' +\
-  '           Optuna-CMAwS, Optuna-QMC, Optuna-DE' + '\n' +\
+  '  -optalg=[Optuna-TPE, Optuna-CMA, Optuna-CMAprun, Optuna-CMAwM,' + '\n' +\
+  '           Optuna-CMAwS, Optuna-QMC' + '\n' +\
   '           Nevergrad-DiscreteOnePlusOne, Nevergrad-PortfolioDiscreteOnePlusOne,' + '\n' +\
   '           Nevergrad-DoubleFastGADiscreteOnePlusOne, Nevergrad-AdaptiveDiscreteOnePlusOne' + '\n' +\
   '           Nevergrad-DiscreteBSOOnePlusOne, Nevergrad-DiscreteDoerrOnePlusOne]' + '\n' +\
@@ -637,6 +637,32 @@ def print_optuna_trials():
   print('Completed trials :')
   print(df[df["state"] == "COMPLETE"].to_string())
 
+def print_optuna_statistics():
+  running_trials_num = 0
+  waiting_trials_num = 0
+  pruned_trials_num = 0
+  complete_trials_num = 0
+  fail_trials_num = 0
+  for t in optuna_study.trials:
+    if t.state == optuna.trial.TrialState.RUNNING:
+        running_trials_num += 1
+    if t.state == optuna.trial.TrialState.WAITING:
+        waiting_trials_num += 1
+    if t.state == optuna.trial.TrialState.PRUNED:
+        pruned_trials_num += 1
+    if t.state == optuna.trial.TrialState.COMPLETE:
+        complete_trials_num += 1
+    if t.state == optuna.trial.TrialState.FAIL:
+        fail_trials_num += 1
+  print('')
+  print('Optuna statistics :')
+  print(str(running_trials_num) + ' running trials')
+  print(str(waiting_trials_num) + ' waiting trials')
+  print(str(pruned_trials_num) + ' pruned trials')
+  print(str(complete_trials_num) + ' complete trials')
+  print(str(fail_trials_num) + ' fail trials')
+  print_optuna_trials()
+
 def print_nevergrad_trials():
   assert(nevergrad_optimizer != None)
   print(f"Nevergrad archive contains {len(nevergrad_optimizer.archive.bytesdict)} unique points (some could be pruned) :")
@@ -772,6 +798,11 @@ if __name__ == '__main__':
     elif op.opt_alg == 'Optuna-CMA':
       BOUND_MULTIPLIER = 2.0
       # with_margin=False by default
+      sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, seed=op.seed)
+      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
+    elif op.opt_alg == 'Optuna-CMAprun':
+      BOUND_MULTIPLIER = 2.0
+      # with_margin=False by default
       sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, consider_pruned_trials=True, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
     elif op.opt_alg == 'Optuna-CMAwM':
@@ -785,12 +816,6 @@ if __name__ == '__main__':
     elif op.opt_alg == 'Optuna-QMC':
       BOUND_MULTIPLIER = 1.0
       sampler = optuna.samplers.QMCSampler(scramble=True, seed=op.seed)
-      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
-    # optunahub:
-    elif op.opt_alg == 'Optuna-DE':
-      BOUND_MULTIPLIER = 2.0
-      mod = optunahub.load_module("samplers/differential_evolution")
-      sampler = mod.DESampler(search_space=optuna_search_space, seed=op.seed)
       optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
   elif 'Nevergrad' in op.opt_alg:
     kwargs = dict()
@@ -955,6 +980,13 @@ if __name__ == '__main__':
   elapsed_time = round(time.time() - start_time, 2)
   best_sum_time = round(best_sum_time, 2)
   max_instance_time_best_point = round(max_instance_time_best_point, 2)
+
+  # Print trials statistics:
+  if optuna_study != None:
+    print_optuna_statistic()
+  elif nevergrad_optimizer != None:
+    print_nevergrad_trials()
+
   print('')
   print('Elapsed : ' + str(elapsed_time) + ' seconds')
   print(str(iter) + ' iterations')
@@ -976,31 +1008,3 @@ if __name__ == '__main__':
       print('Difference from the default point:')
       print(diff_str)
   print('Final best command : \n' + best_command)
-  # Print Optuna statistics:
-  if optuna_study != None:
-    running_trials_num = 0
-    waiting_trials_num = 0
-    pruned_trials_num = 0
-    complete_trials_num = 0
-    fail_trials_num = 0
-    for t in optuna_study.trials:
-      if t.state == optuna.trial.TrialState.RUNNING:
-         running_trials_num += 1
-      if t.state == optuna.trial.TrialState.WAITING:
-         waiting_trials_num += 1
-      if t.state == optuna.trial.TrialState.PRUNED:
-         pruned_trials_num += 1
-      if t.state == optuna.trial.TrialState.COMPLETE:
-         complete_trials_num += 1
-      if t.state == optuna.trial.TrialState.FAIL:
-         fail_trials_num += 1
-    print('')
-    print('Optuna statistics :')
-    print(str(running_trials_num) + ' running trials')
-    print(str(waiting_trials_num) + ' waiting trials')
-    print(str(pruned_trials_num) + ' pruned trials')
-    print(str(complete_trials_num) + ' complete trials')
-    print(str(fail_trials_num) + ' fail trials')
-    print_optuna_trials()
-  elif nevergrad_optimizer != None:
-    print_nevergrad_trials()

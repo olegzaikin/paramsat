@@ -1,6 +1,7 @@
 timelim=43200
 pointslim=10000
 pcsfile="./kissat4.0.1_reduced.pcs"
+source /home/oleg/myenv/bin/activate
 for alg in Optuna-TPE Optuna-CMA Optuna-CMAwM Optuna-CMAwS Optuna-QMC Optuna-DE Nevergrad-PortfolioDiscreteOnePlusOne Nevergrad-DiscreteOnePlusOne
 do
     echo $alg
