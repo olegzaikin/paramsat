@@ -13,10 +13,12 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.2.13'
+version = '0.3.0'
 
-# Like in ParamILS, give BOUND_MULTIPLIER x t time where t is the current best time:
-BOUND_MULTIPLIER = 2.0
+# Trajectory-preserving threshold:
+BOUND_MULTIPLIER_LOW = 1.0
+# Like in SMAC3, let the point be 20% worse than the current best point:
+BOUND_MULTIPLIER_HIGH = 1.2
 # A penalty coefficient for interrupted CNFs and points:
 CNF_PENALTY_INTERR = 10 # PAR10 as in ParamILS and SMAC
 
@@ -40,7 +42,7 @@ import optuna.trial
 import optunahub
 import nevergrad
 
-optuna_study = None
+optuna_optimizer = None
 optuna_trial = None
 nevergrad_trial = None
 nevergrad_optimizer = None
@@ -86,7 +88,6 @@ class Options:
 	max_wall_time : float
 	max_solver_time : float
 	seed : int
-	is_solving : bool
 	def __init__(self):
 		self.solver_name = ''
 		self.opt_alg = 'Optuna-TPE'
@@ -95,7 +96,6 @@ class Options:
 		self.max_wall_time = 86400
 		self.max_solver_time = -1
 		self.seed = 0
-		self.is_solving = False
 	def __str__(self):
 		assert(len(self.opt_alg) > 0)
 		s = '' +\
@@ -105,8 +105,7 @@ class Options:
 		'max_points      : ' + str(self.max_points) + '\n' +\
 		'max_wall_time   : ' + str(self.max_wall_time) + '\n' +\
 		'max_solver_time : ' + str(self.max_solver_time) + '\n' +\
-		'seed            : ' + str(self.seed) + '\n' +\
-		'is_solving      : ' + str(self.is_solving)
+		'seed            : ' + str(self.seed)
 		return s
 	def read(self, argv) :
 		for p in argv:
@@ -114,14 +113,21 @@ class Options:
 				tmp = p.split('-optalg=')[1]
 				tmp = tmp.replace("'", "")
 				self.opt_alg = tmp.replace('"', '')
-				assert(self.opt_alg in ["Optuna-TPE", "Optuna-CMA", "Optuna-CMAprun", \
-                                "Optuna-CMAwM", "Optuna-CMAwS", "Optuna-QMC",\
-                                "Nevergrad-PortfolioDiscreteOnePlusOne",\
-                                "Nevergrad-DiscreteOnePlusOne",\
-                                "Nevergrad-DoubleFastGADiscreteOnePlusOne",\
-                                "Nevergrad-AdaptiveDiscreteOnePlusOne",\
-                                "Nevergrad-DiscreteBSOOnePlusOne",\
-                                "Nevergrad-DiscreteDoerrOnePlusOne"
+				assert(self.opt_alg in ["Optuna-TPE", "Optuna-CMA", "Optuna-CMAwM", "Optuna-CMAwS", "Optuna-QMC",\
+                                "NG-PortfolioDiscrete1+1",\
+                                "NG-Discrete1+1",\
+                                "NG-DoubleFastGADiscrete1+1",\
+                                "NG-AdaptiveDiscrete1+1",\
+                                "NG-DiscreteBSO1+1",\
+                                "NG-DiscreteDoerr1+1",\
+                                "NG-DiagonalCMA",\
+                                "NG-IohTuned",\
+                                "NG-Opt",\
+                                "NG-SVMMetaModel",\
+                                "NG-NeuralMetaModel",\
+                                "NG-MetaModel",\
+                                "NG-RFMetaModel",\
+                                "NG-RFMetaModelLogNormal"
                                 ])
 			if '-defobj=' in p:
 				self.def_point_time = math.ceil(float(p.split('-defobj=')[1]))
@@ -133,19 +139,19 @@ class Options:
 				self.max_solver_time = math.ceil(float(p.split('-maxsolvertime=')[1]))
 			if '-seed=' in p:
 				self.seed = int(p.split('-seed=')[1])
-			if p == '--solving':
-				self.is_solving = True
 		assert(self.max_points > 0)
 		assert(self.max_wall_time > 0)
 
 def print_usage():
   print('Usage : ' + script_name + ' solver solver-parameters cnfs-dir [Options]')
   print('  Options :\n' +\
-  '  -optalg=[Optuna-TPE, Optuna-CMA, Optuna-CMAprun, Optuna-CMAwM,' + '\n' +\
-  '           Optuna-CMAwS, Optuna-QMC' + '\n' +\
-  '           Nevergrad-DiscreteOnePlusOne, Nevergrad-PortfolioDiscreteOnePlusOne,' + '\n' +\
-  '           Nevergrad-DoubleFastGADiscreteOnePlusOne, Nevergrad-AdaptiveDiscreteOnePlusOne' + '\n' +\
-  '           Nevergrad-DiscreteBSOOnePlusOne, Nevergrad-DiscreteDoerrOnePlusOne]' + '\n' +\
+  '  -optalg=[Optuna-TPE, Optuna-CMA, Optuna-CMAwM,' + '\n' +\
+  '           Optuna-CMAwS, Optuna-QMC,' + '\n' +\
+  '           NG-Discrete1+1, NG-PortfolioDiscrete1+1, NG-DoubleFastGADiscrete1+1,' + '\n' +\
+  '           NG-AdaptiveDiscrete1+1, NG-DiscreteBSO1+1, NG-DiscreteDoerr1+1,' + '\n' +\
+  '           NG-DiagonalCMA, NG-IohTuned, NG-Opt' + '\n' +\
+  '           NG-SVMMetaModel, NG-NeuralMetaModel' + '\n' +\
+  '           NG-MetaModel"]' + '\n' +\
   '     (default : "Optuna-TPE") type of optimization algorithm' + '\n' +\
   '  -defobj=<float>        - (default : -1)    objective funtion value for the default point' + '\n' +\
   '  -maxpoints=<int>       - (default : 1000)  maximum number of points to process' + '\n' +\
@@ -250,7 +256,7 @@ def ask_point(params : list, op : Options):
   # Here are only global variables which are changed in this function: 
   global skipped_points_num
   global generated_points
-  global optuna_study
+  global optuna_optimizer
   global optuna_trial
   global nevergrad_optimizer
   global nevergrad_trial
@@ -258,27 +264,27 @@ def ask_point(params : list, op : Options):
   new_point = None
   if 'Optuna' in op.opt_alg:
     # Check whether Optuna initializatoin was done:
-    assert(type(optuna_study) != types.NoneType)
+    assert(type(optuna_optimizer) != types.NoneType)
     # Take a new point from Optuna.
     # Some Optuna algorithms (e.g. HillCLimbing) can return the same point again.
     # In this case tell the Optuna that this point is pruned 
     # (this will not erease the existing result for this point).
     # That is why a loop is used here:
     while True:
-      optuna_trial = optuna_study.ask(optuna_search_space)
+      optuna_trial = optuna_optimizer.ask(optuna_search_space)
       pnt = point_from_optuna_trial(optuna_trial, params)
       assert(len(pnt) == len(params))
       point_tuple = tuple(pnt)
       if point_tuple in generated_points:
         # The same point again, skip it.
         # Here tell() is needed since each ask() must be paired with tell():
-        optuna_study.tell(optuna_trial, state=optuna.trial.TrialState.PRUNED)
+        optuna_optimizer.tell(optuna_trial, state=optuna.trial.TrialState.PRUNED)
         skipped_points_num += 1
         #print('Same point again, skip it.')
       else:
         new_point = pnt
         break
-  elif 'Nevergrad' in op.opt_alg:
+  elif op.opt_alg.startswith('NG'):
     while True:
       nevergrad_trial = nevergrad_optimizer.ask()
       # Extract values in the same order as in params:
@@ -299,7 +305,7 @@ def ask_point(params : list, op : Options):
         assert(repeated_value >= 0)
         nevergrad_optimizer.tell(nevergrad_trial, repeated_value)
         skipped_points_num += 1
-        print('Same point again, skip it.')
+        #print('Same point again, skip it.')
       else:
         new_point = pnt
         break
@@ -337,71 +343,74 @@ def calc_obj(point : list):
   assert(len(params) == len(point))
   assert(len(cnfs) > 0)
   assert(len(op.solver_name) > 0)
+  assert(op.max_solver_time <= op.max_wall_time)
+  if op.max_solver_time <= 0:
+    op.max_solver_time = op.max_wall_time
+    print('max_wall_time was not set on the default point, so it was changed to max_wall_time ' + str(op.max_wall_time))
+  assert(isinstance(op.max_solver_time, int))
   # A point to calculate must be marked as GENERATED:
   tuple_point = tuple(point)
   assert(generated_points[tuple_point].status == PointStatus.GENERATED)
   # Mark that the calculation is STARTED:
   generated_points[tuple_point] = PointResult(PointStatus.STARTED, None)
-  cur_sum_time = 0.0
-  max_instance_time = -1
   # Calculate sum for the solver runtimes:
-  sat_num = 0
+  par10_sum_time = 0.0
+  cnfs_runtimes = []
+  solved_num = 0
   sys_str = ''
-  assert(op.max_solver_time <= op.max_wall_time)
-  # Calculate a basic time limit for the solver:
-  solver_time_lim = op.max_wall_time
-  if op.max_solver_time > 0:
-    assert(op.max_solver_time <= op.max_wall_time)
-    solver_time_lim = op.max_solver_time
   # Process each CNF from the sample:
-  cnf_num = 0
   is_interrupted_point = False
-  for cnf_file_name in cnfs:
+  spent_solver_time = 0.0
+  for cnf_index in range(len(cnfs)):
+    cnf_file_name = cnfs[cnf_index]
     assert('.cnf' in cnf_file_name)
-    cnf_num += 1
-    sys_str = ''
     # Check the left time:
     elapsed_time = round(time.time() - start_time, 2)
     avail_wall_time = op.max_wall_time - elapsed_time
     # If no time is left, do not run the solver:
-    if avail_wall_time <= 0:
-      print('Break: negative available wall time ' + str(avail_wall_time))
+    if avail_wall_time <= 0.01:
+      print('Break: no available wall time ' + str(avail_wall_time))
       break
-    # Update the solver limit to not exceed the wall limit:
-    if best_sum_time > 0 and (avail_wall_time > 0 and avail_wall_time < solver_time_lim):
-      print('Changing solver time limit to available wall time ' + str(avail_wall_time))
-      solver_time_lim = avail_wall_time
+    # The basic time limit for the solver (for the default point this very value is used):
+    solver_time_lim = op.max_solver_time
     # Calculate the remaining time for the current point:
-    if best_sum_time > 0:
-      remaining_point_time = best_sum_time * BOUND_MULTIPLIER - cur_sum_time
+    if best_par10_sum_time > 0:
+      # calculate the sum of the first cnf_index+1 CNFs on the best point:
+      assert(len(best_point_cnfs_runtimes) >= cnf_index+1)
+      best_time_for_first_cnfs = sum(best_point_cnfs_runtimes[:cnf_index+1])
+      #print('best_time_for_first_cnfs : ' + str(best_time_for_first_cnfs))
+      remaining_solver_time = (best_time_for_first_cnfs * BOUND_MULTIPLIER) - spent_solver_time
+      if remaining_solver_time <= 0:
+        print('Zero or negative ramaining solver time : ' + str(remaining_solver_time))
+        print('Break after processing ' + str(cnf_index) + ' CNFs out of ' + str(len(cnfs)))
+        break
+      solver_time_lim = min(remaining_solver_time, op.max_solver_time)
       # Process a very small elapsed value - ceil() must give at least one second:
-      remaining_point_time = max(remaining_point_time, 0.5)
-      assert(remaining_point_time > 0)
-      if solver_time_lim > remaining_point_time:
-        solver_time_lim = remaining_point_time
-        print('solver_time_lim was decreased to remaining point time ' + str(solver_time_lim))
+      solver_time_lim = max(solver_time_lim, 0.5)
+      solver_time_lim = math.ceil(solver_time_lim)
+      # Update the solver limit to not exceed the wall limit:
+      if solver_time_lim > avail_wall_time:
+        print('Break: not enough wall time left for solver_time_lim : ' + str(avail_wall_time))
+        break
     assert(solver_time_lim > 0)
-    rounded_solver_time_lim = math.ceil(solver_time_lim)
-    assert(rounded_solver_time_lim > 0)
     sys_str = op.solver_name
     if 'kissat' in op.solver_name:
       sys_str += ' -n' # do not print satisfying assignment to save time
-    sys_str += ' --time=' + str(rounded_solver_time_lim) + ' '
+    sys_str += ' --time=' + str(solver_time_lim) + ' '
     for i in range(len(params)):
       sys_str += '--' + params[i].name + '=' + str(point[i]) + ' '
     sys_str += cnf_file_name
     #print(sys_str)
     cdcl_log = ''
     t, sat = -1, 0
-    #cdcl_log = subprocess.run(sys_str, shell=True, capture_output=True, text=True).stdout
     try:
       completed = subprocess.run(
         sys_str,
         shell=True,
         capture_output=True,
         text=True,
-        timeout=rounded_solver_time_lim + 5,  # Give the solver 5 extra seconds
-        start_new_session=True,               # Kill the whole process group on timeout
+        timeout=solver_time_lim + 1,  # Give the solver 1 extra second
+        start_new_session=True,       # Kill the whole process group on timeout
       )
       if completed.returncode not in (0, 10, 20):
         print(f'WARNING: solver exit code {completed.returncode} on {cnf_file_name}')
@@ -412,105 +421,108 @@ def calc_obj(point : list):
       #cdcl_log = ""
       #returncode = None
       # The process group was already signalled. Treat as an interrupted run.
-      t, sat = rounded_solver_time_lim, -1
-    assert(t >= 0)
-    # Expect SAT or INTERR, while UNSAT is not a valid answer: 
-    assert(sat == -1 or sat == 1 or sat == 2)
+      t, sat = solver_time_lim, -1
+    # Expect SAT, UNSAT, or INTERR:
+    assert(sat in [-1, 1, 2])
     # Normal situation is that the solver is not interrupted on the default point:
-    if sat == -1 and best_sum_time <= 0:
+    if sat == -1 and best_par10_sum_time <= 0:
       print('Error. A solver is interrupted on the default point, t : ' + str(t))
       assert(default_sum_time <= 0)
       sys.exit()
-    # If the solver is interrupted at least once,
-    if sat == -1 or (solver_time_lim > 0 and t > solver_time_lim):
-      # PAR10 penalty for an interrupted CNF:
-      assert(op.max_solver_time > 0)
-      t = op.max_solver_time * CNF_PENALTY_INTERR
+    assert(t >= 0)
+    # Save the real solver time of the solver limit if the solver was interrupted: 
+    cnfs_runtimes.append(t)
+    spent_solver_time += t
+    # PAR10 penalty for an interrupted CNF:
+    if sat == -1 or t > solver_time_lim:
+      # A rare situation that can never happen.
+      # For example, if on the default point on this CNF op.max_solver_time limit is hit.
+      # That is why increase solved_num here.
+      if solver_time_lim == op.max_solver_time:
+        par10_sum_time += op.max_solver_time * CNF_PENALTY_INTERR
+        solved_num += 1
+      else:
+        # Don't add anything to par10_sum_time here - it will be done later
+        assert(solver_time_lim < op.max_solver_time)
+        print('Solver was interrupted on a dynamic cutoff : ' + str(solver_time_lim))
+        print('Break after processing ' + str(cnf_index+1) + ' CNFs out of ' + str(len(cnfs)))
+        break
     else:
+      # Otherwise, real solver time:
       assert(sat == 1 or sat == 2) # SAT or UNSAT should be here
-      sat_num += 1
-      max_instance_time = t if max_instance_time < t else max_instance_time
+      solved_num += 1
+      par10_sum_time += t
       #print('Time : ' + str(t) + ' on CNF ' + cnf_file_name)
-      # In solving mode, the CDCL solver's log should be saved for each CNF:
-      if op.is_solving:
-        cdcl_log_file_name = 'log_' + op.solver_name.replace('./','') + '_' + os.path.basename(cnf_file_name.split('.cnf')[0])
-        now = datetime.now()
-        cdcl_log_file_name += '_' + now.strftime("%d-%m-%Y_%H-%M-%S")
-        print('Writing CDCL solver log to file ' + cdcl_log_file_name)
-        with open(cdcl_log_file_name, 'w') as f:
-          f.write(cdcl_log)
-    # SAT or interrupted, add the time:
-    cur_sum_time += t
-    # If at least one CNF is not yet processed:
-    if cnf_num < len(cnfs):
-      # If the current value is already worse than the best one
-      if best_sum_time > 0 and cur_sum_time > best_sum_time * BOUND_MULTIPLIER:
-        print('Current obj func value ' + str(round(cur_sum_time, 2)) + ' is already worse than ' + \
-          str(BOUND_MULTIPLIER) + 'x ' + str(best_sum_time))
-        print('Break after processing ' + str(cnf_num) + ' CNFs out of ' + str(len(cnfs)))
-        break
-      elapsed_time = round(time.time() - start_time, 2)
-      # If time limit for the script is reached:
-      if elapsed_time >= op.max_wall_time:
-        print('Wall time limit is reached while calculating objective function')
-        print('Break after processing ' + str(cnf_num) + ' CNFs out of ' + str(len(cnfs)))
-        break
   # end of loop 'for cnf_file_name in cnfs'
-  # It is possible that is_interrupted_point is False here and sat_num < len(cnfs)
+  # It is possible that is_interrupted_point is False here and solved_num < len(cnfs)
   # if on the last CNF the solver is interrupted. If the solver was interrupted on
   # any but the last CNF, then is_interrupted_point is already True here:
-  if sat_num < len(cnfs):
+  max_instance_time = -1
+  if solved_num < len(cnfs):
     is_interrupted_point = True
-    # Tell Optuna the intermediate result for a point that will be soon PRUNEd:
-    if 'Optuna' in op.opt_alg:
-      assert(cnf_num >= 0)
-      optuna_trial.report(cur_sum_time, step=cnf_num)
+    # Convert any op.max_solver_time raw timeouts in the best point to PAR10 before scaling:
+    best_par10 = [
+      op.max_solver_time * CNF_PENALTY_INTERR if x >= op.max_solver_time else x
+      for x in best_point_cnfs_runtimes[solved_num:]
+    ]
+    par10_sum_time += sum(best_par10) * BOUND_MULTIPLIER
+  else:
+    max_instance_time = max(cnfs_runtimes)
   #print('Obj func value : ' + str(cur_sum_time))
-  cur_sum_time = round(cur_sum_time, 2)
-  assert(cur_sum_time >= 0)
+  par10_sum_time = round(par10_sum_time, 2)
+  assert(par10_sum_time >= 0)
   # Replace too tiny value:
-  cur_sum_time = max(cur_sum_time, 0.01)
-  return point, cur_sum_time, max_instance_time, sys_str, is_interrupted_point
+  par10_sum_time = max(par10_sum_time, 0.01)
+  return point, par10_sum_time, cnfs_runtimes, max_instance_time, sys_str, is_interrupted_point
 
 # Collect a result produced by solver:
 def collect_result(res : tuple):
   global default_sum_time
   global max_instance_time_best_point
-  global best_sum_time
+  global best_par10_sum_time
   global best_point
+  global best_point_cnfs_runtimes
   global best_command
   global updates_num
   global generated_points
   global worse_than_best_but_calc_points_num
-  global optuna_study
+  global optuna_optimizer
   point = res[0]
-  cur_sum_time = res[1]
-  max_instance_time = res[2]
-  command = res[3]
-  is_interrupted_point = res[4]
+  par10_sum_time = res[1]
+  cnfs_runtimes = res[2]
+  max_instance_time = res[3]
+  command = res[4]
+  is_interrupted_point = res[5]
   assert(cnfs_num > 0)
   # If interrupted, then not all instances are satisfiable:
-  assert(cur_sum_time >= 0)
+  assert(par10_sum_time >= 0)
   #print('Sum time in collect_result : ' + str(cur_sum_time) + ' seconds')
   #print('max_wall_time : ' + str(max_wall_time) + ' seconds')
   tuple_point = tuple(point)
   assert(generated_points[tuple_point].status == PointStatus.STARTED)
   # If a new record point is found:
-  if (is_interrupted_point == False and cur_sum_time >= 0) and (cur_sum_time < best_sum_time or best_sum_time <= 0):
+  if (is_interrupted_point == False and par10_sum_time >= 0) and (par10_sum_time < best_par10_sum_time or best_par10_sum_time <= 0):
+    assert(len(cnfs_runtimes) == len(cnfs))
     updates_num += 1
-    best_sum_time = cur_sum_time
+    best_par10_sum_time = par10_sum_time
     best_point = copy.deepcopy(point)
+    best_point_cnfs_runtimes = cnfs_runtimes
     best_command = command
     max_instance_time_best_point = max_instance_time
     elapsed_time = round(time.time() - start_time, 2)
-    print('*** Updated best sum time : ' + str(best_sum_time))
+    print('*** Updated best sum time : ' + str(best_par10_sum_time))
     print('max_instance_time_best_point : ' + str(max_instance_time_best_point))
+    print('best_point_cnfs_runtimes :')
+    s = ''
+    for x in best_point_cnfs_runtimes:
+      s += str(x) + ' '
+    print(s)
     print('elapsed : ' + str(elapsed_time) + ' seconds')
     print(best_command + '\n')
     if def_point == best_point:
       print('The new record point is the default one')
       if default_sum_time == -1:
-        default_sum_time = best_sum_time
+        default_sum_time = best_par10_sum_time
     else:
       diff_str = points_diff(def_point, best_point, params)
       assert(diff_str != '')
@@ -519,41 +531,26 @@ def collect_result(res : tuple):
   # Two cases:
   # 1) The point is calculated, and the point is marked STARTED, so STARTED -> FINISHED
   # 2) A point is interrupted, so STARTED -> INTERRUPTED
-  tell_time = cur_sum_time
   if is_interrupted_point == False:
-    assert(cur_sum_time >= 0)
-    generated_points[tuple_point] = PointResult(PointStatus.FINISHED, cur_sum_time)
-    if cur_sum_time > best_sum_time and best_sum_time > 0:
+    assert(par10_sum_time >= 0)
+    generated_points[tuple_point] = PointResult(PointStatus.FINISHED, par10_sum_time)
+    if par10_sum_time > best_par10_sum_time and best_par10_sum_time > 0:
       worse_than_best_but_calc_points_num += 1
-    print('Finished point with sum_time ' + str(cur_sum_time) + ' , max_inst_time ' + str(max_instance_time))
+    print('Finished point with sum_time ' + str(par10_sum_time) + ' , max_inst_time ' + str(max_instance_time))
   else:
-    # Calculate a 2 x cur-best-time penalty for interuupted points as in ParamILS and SMAC:
-    assert(best_sum_time >= 0)
-    assert(BOUND_MULTIPLIER >= 1.0)
-    # Stationary, on the same scale as the summed objective.
-    # The cost of a capped point is the lower bound (best_sum_time * BOUND_MULTIPLIER)
-    # unless it already accumulated a higher cost (e.g., from PAR10 timeouts)
-    penalty_sum_time = max(cur_sum_time, best_sum_time * BOUND_MULTIPLIER)
-    penalty_sum_time = round(penalty_sum_time, 2)
-    assert(penalty_sum_time > 0 and penalty_sum_time >= best_sum_time)
-    generated_points[tuple_point] = PointResult(PointStatus.INTERRUPTED, penalty_sum_time)
-    tell_time = penalty_sum_time
-  assert(tell_time >= 0)
+    generated_points[tuple_point] = PointResult(PointStatus.INTERRUPTED, par10_sum_time)
   # Tell Optuna the objective function value:
   if 'Optuna' in op.opt_alg:
     assert(type(optuna_trial) != types.NoneType)
-    # Give an actual function value only if not interrupted:
-    if is_interrupted_point:
-      optuna_study.tell(optuna_trial, state=optuna.trial.TrialState.PRUNED)
-    else:
-      optuna_study.tell(optuna_trial, tell_time)
+    # Give an actual function value:
+    optuna_optimizer.tell(optuna_trial, par10_sum_time)
   # Tell Nevergrad the objective function value:
-  elif 'Nevergrad' in op.opt_alg:
+  elif op.opt_alg.startswith('NG'):
     assert(type(nevergrad_trial) != types.NoneType)
     # nevergrad can not mark a point as PRUNED like Optuna, so
     # give an actual function value (penalized if interrupted);
-    nevergrad_optimizer.tell(nevergrad_trial, tell_time)
-  assert(best_sum_time >= 0)
+    nevergrad_optimizer.tell(nevergrad_trial, par10_sum_time)
+  assert(best_par10_sum_time >= 0)
 
 # Read all CNFs in a given dir:
 def read_cnfs(cnfs_dir_name : str):
@@ -630,9 +627,9 @@ def stat(generated_points : dict):
 
 def print_optuna_trials():
   # View summary of all trials:
-  df = optuna_study.trials_dataframe(attrs=('number', 'value', 'params', 'state'))
-  complete_count = len(optuna_study.get_trials(states=(optuna.trial.TrialState.COMPLETE,)))
-  pruned_count = len(optuna_study.get_trials(states=(optuna.trial.TrialState.PRUNED,)))
+  df = optuna_optimizer.trials_dataframe(attrs=('number', 'value', 'params', 'state'))
+  complete_count = len(optuna_optimizer.get_trials(states=(optuna.trial.TrialState.COMPLETE,)))
+  pruned_count = len(optuna_optimizer.get_trials(states=(optuna.trial.TrialState.PRUNED,)))
   print(f"COMPLETED: {complete_count}, PRUNED: {pruned_count}")
   print('Completed trials :')
   print(df[df["state"] == "COMPLETE"].to_string())
@@ -643,7 +640,7 @@ def print_optuna_statistics():
   pruned_trials_num = 0
   complete_trials_num = 0
   fail_trials_num = 0
-  for t in optuna_study.trials:
+  for t in optuna_optimizer.trials:
     if t.state == optuna.trial.TrialState.RUNNING:
         running_trials_num += 1
     if t.state == optuna.trial.TrialState.WAITING:
@@ -695,6 +692,145 @@ def nevergrad_var(param : Param):
   assert(int_param != None)
   return int_param
 
+# Form an Optuna study (optimizer):
+def make_optuna_optimizer(opt_alg : str, init_points_num : int, seed : int):
+  BOUND_MULTIPLIER = 0
+  optuna_optimizer = None
+  if opt_alg == 'Optuna-TPE':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    sampler = optuna.samplers.TPESampler(n_startup_trials=init_points_num, multivariate=True, seed=seed)
+    optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
+  elif opt_alg == 'Optuna-CMA':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    # with_margin=False by default
+    sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, seed=seed)
+    optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
+  elif opt_alg == 'Optuna-CMAwM':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, with_margin=True, seed=seed)
+    optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
+  elif opt_alg == 'Optuna-CMAwS':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, use_separable_cma=True, seed=seed)
+    optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
+  elif opt_alg == 'Optuna-QMC':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
+    sampler = optuna.samplers.QMCSampler(scramble=True, seed=seed)
+    optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
+  assert(BOUND_MULTIPLIER > 0)
+  assert(optuna_optimizer != None)
+  return BOUND_MULTIPLIER, optuna_optimizer
+
+# Form a Nevergrad optimizer:
+def make_nevergrad_optimizer(parametrization, opt_alg : str, max_points : int):
+  # If the maximum number of points is given, use it as bugdet, otherwise None:
+  # If budget is not None, than at most budget points will be processed,
+  # so max_points (1000 by default) is an upper bound:
+  BOUND_MULTIPLIER = 0
+  nevergrad_optimizer = None
+  budget = max_points if max_points > 0 else None
+  if opt_alg == 'NG-Discrete1+1':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
+    nevergrad_optimizer = nevergrad.optimizers.DiscreteOnePlusOne(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-PortfolioDiscrete1+1':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
+    nevergrad_optimizer = nevergrad.optimizers.PortfolioDiscreteOnePlusOne(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-DoubleFastGADiscrete1+1':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
+    nevergrad_optimizer = nevergrad.optimizers.DoubleFastGADiscreteOnePlusOne(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-AdaptiveDiscrete1+1':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
+    nevergrad_optimizer = nevergrad.optimizers.AdaptiveDiscreteOnePlusOne(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-DiscreteBSO1+1':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
+    nevergrad_optimizer = nevergrad.optimizers.DiscreteBSOOnePlusOne(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-DiscreteDoerr1+1':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
+    nevergrad_optimizer = nevergrad.optimizers.DiscreteDoerrOnePlusOne(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-DiagonalCMA':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    nevergrad_optimizer = nevergrad.optimizers.DiagonalCMA(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-Opt':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    nevergrad_optimizer = nevergrad.optimizers.NGOpt(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-IohTuned':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    nevergrad_optimizer = nevergrad.optimizers.NgIohTuned(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-SVMMetaModel':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    nevergrad_optimizer = nevergrad.optimizers.SVMMetaModel(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-NeuralMetaModel':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    nevergrad_optimizer = nevergrad.optimizers.NeuralMetaModel(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-MetaModel':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    nevergrad_optimizer = nevergrad.optimizers.MetaModel(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-RFMetaModel':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    nevergrad_optimizer = nevergrad.optimizers.RFMetaModel(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  elif opt_alg == 'NG-RFMetaModelLogNormal':
+    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
+    nevergrad_optimizer = nevergrad.optimizers.RFMetaModelLogNormal(
+      parametrization=parametrization,
+      budget=budget,
+      num_workers=1  # Sequential ask-and-tell
+    )
+  assert(BOUND_MULTIPLIER > 0)
+  assert(nevergrad_optimizer != None)
+  return BOUND_MULTIPLIER, nevergrad_optimizer
+
 # Main function:
 if __name__ == '__main__':
   if len(sys.argv) < 4:
@@ -739,8 +875,16 @@ if __name__ == '__main__':
   int_hash = int(hex_hash, 16)
   print('int hash of seed string : ' + str(int_hash))
   # % (2**32) is needed since a seed myst be between 0 and 2**32 - 1
+  initial_seed = op.seed
+  print('Initial seed : ' + str(initial_seed))
   op.seed = (op.seed + int_hash) % (2**32)
-  print('Updated seed : ' + str(op.seed))
+  print('Updated random seed : ' + str(op.seed))
+  # Randomly shuffle the CNF list based on the random seed.
+  # Like in ParamILS and SMAC - to exclude a bais towards certain CNFs while capping:
+  random.Random(op.seed).shuffle(cnfs)
+  print('Randomly shuffled list of CNFs:')
+  for cnf in cnfs:
+    print(cnf)
   # random is used in the script:
   random.seed(op.seed)
   # np.random is used by nevergrad:
@@ -754,6 +898,7 @@ if __name__ == '__main__':
   op.solver_name = new_solver_name
   # Print the final options:
   print(op)
+  assert(op.max_wall_time > 0)
   # Form a default point:
   def_point = list()
   total_val_num = 0
@@ -777,8 +922,9 @@ if __name__ == '__main__':
   # Command for default point:
   best_command = op.solver_name + ' ' + cnfs[0]
   default_sum_time = op.def_point_time
-  best_sum_time = op.def_point_time
-  print('Current best sum time : ' + str(best_sum_time))
+  best_par10_sum_time = op.def_point_time
+  best_point_cnfs_runtimes = []
+  print('Current best sum time : ' + str(best_par10_sum_time))
   elapsed_time = round(time.time() - start_time, 2)
   print('Elapsed : ' + str(elapsed_time) + ' seconds')
   #init_points_num = len(params) + 1
@@ -787,90 +933,24 @@ if __name__ == '__main__':
   print('init_points_num for ask-and-tell algorithm : ' + str(init_points_num))
   optuna_search_space = {}
   # Initialize optimizer if needed:
+  BOUND_MULTIPLIER = 0
   if 'Optuna' in op.opt_alg:
     # Form the search space - all variables with proper distributions:
     for p in params:
       optuna_search_space[p.name] = optuna_var(p)
-    if op.opt_alg == 'Optuna-TPE':
-      BOUND_MULTIPLIER = 2.0
-      sampler = optuna.samplers.TPESampler(n_startup_trials=init_points_num, multivariate=True, seed=op.seed)
-      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
-    elif op.opt_alg == 'Optuna-CMA':
-      BOUND_MULTIPLIER = 2.0
-      # with_margin=False by default
-      sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, seed=op.seed)
-      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
-    elif op.opt_alg == 'Optuna-CMAprun':
-      BOUND_MULTIPLIER = 2.0
-      # with_margin=False by default
-      sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, consider_pruned_trials=True, seed=op.seed)
-      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
-    elif op.opt_alg == 'Optuna-CMAwM':
-      BOUND_MULTIPLIER = 2.0
-      sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, with_margin=True, consider_pruned_trials=True, seed=op.seed)
-      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
-    elif op.opt_alg == 'Optuna-CMAwS':
-      BOUND_MULTIPLIER = 2.0
-      sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, use_separable_cma=True, consider_pruned_trials=True, seed=op.seed)
-      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
-    elif op.opt_alg == 'Optuna-QMC':
-      BOUND_MULTIPLIER = 1.0
-      sampler = optuna.samplers.QMCSampler(scramble=True, seed=op.seed)
-      optuna_study = optuna.create_study(sampler=sampler, direction="minimize")
-  elif 'Nevergrad' in op.opt_alg:
+    # Form an Optuna study (optimizer):
+    BOUND_MULTIPLIER, optuna_optimizer = make_optuna_optimizer(op.opt_alg, init_points_num, seed=op.seed)
+    assert(optuna_optimizer != None)
+  elif op.opt_alg.startswith('NG'):
     kwargs = dict()
     for p in params:
       kwargs[p.name] = nevergrad_var(p)
     parametrization = nevergrad.p.Instrumentation(**kwargs)
+    parametrization.random_state.seed(op.seed)
     assert(parametrization != None)
-    #print(parametrization)
-    # If the maximum number of points is given, use it as bugdet, otherwise None:
-    # If budget is not None, than at most budget points will be processed,
-    # so op.max_points must be an upper bound (say, 100 thousand):
-    budget = op.max_points if op.max_points > 0 else None
-    if op.opt_alg == 'Nevergrad-DiscreteOnePlusOne':
-      BOUND_MULTIPLIER = 1.0
-      nevergrad_optimizer = nevergrad.optimizers.DiscreteOnePlusOne(
-        parametrization=parametrization,
-        budget=budget,
-        num_workers=1  # Sequential ask-and-tell
-      )
-    elif op.opt_alg == 'Nevergrad-PortfolioDiscreteOnePlusOne':
-      BOUND_MULTIPLIER = 1.0
-      nevergrad_optimizer = nevergrad.optimizers.PortfolioDiscreteOnePlusOne(
-        parametrization=parametrization,
-        budget=budget,
-        num_workers=1  # Sequential ask-and-tell
-      )
-    elif op.opt_alg == 'Nevergrad-DoubleFastGADiscreteOnePlusOne':
-      BOUND_MULTIPLIER = 1.0
-      nevergrad_optimizer = nevergrad.optimizers.DoubleFastGADiscreteOnePlusOne(
-        parametrization=parametrization,
-        budget=budget,
-        num_workers=1  # Sequential ask-and-tell
-      )
-    elif op.opt_alg == 'Nevergrad-AdaptiveDiscreteOnePlusOne':
-      BOUND_MULTIPLIER = 1.0
-      nevergrad_optimizer = nevergrad.optimizers.AdaptiveDiscreteOnePlusOne(
-        parametrization=parametrization,
-        budget=budget,
-        num_workers=1  # Sequential ask-and-tell
-      )
-    elif op.opt_alg == 'Nevergrad-DiscreteBSOOnePlusOne':
-      BOUND_MULTIPLIER = 1.0
-      nevergrad_optimizer = nevergrad.optimizers.DiscreteBSOOnePlusOne(
-        parametrization=parametrization,
-        budget=budget,
-        num_workers=1  # Sequential ask-and-tell
-      )
-    elif op.opt_alg == 'Nevergrad-DiscreteDoerrOnePlusOne':
-      BOUND_MULTIPLIER = 1.0
-      nevergrad_optimizer = nevergrad.optimizers.DiscreteDoerrOnePlusOne(
-        parametrization=parametrization,
-        budget=budget,
-        num_workers=1  # Sequential ask-and-tell
-      )
+    BOUND_MULTIPLIER, nevergrad_optimizer = make_nevergrad_optimizer(parametrization, op.opt_alg, op.max_points)
     assert(nevergrad_optimizer != None)
+  assert(BOUND_MULTIPLIER >= 1)
   print('BOUND_MULTIPLIER : ' + str(BOUND_MULTIPLIER))
   updates_num = 0
   max_instance_time_best_point = -1
@@ -896,11 +976,11 @@ if __name__ == '__main__':
         assert(param.type == 'categorical')
         trial_params[param.name] = val
     assert(len(trial_params) == len(def_point))
-    optuna_study.enqueue_trial(trial_params)
-    optuna_trial = optuna_study.ask(optuna_search_space)
+    optuna_optimizer.enqueue_trial(trial_params)
+    optuna_trial = optuna_optimizer.ask(optuna_search_space)
     # These suggest_categorical() are required by Optuna for every asked point:
     pnt = point_from_optuna_trial(optuna_trial, params)
-  elif 'Nevergrad' in op.opt_alg:
+  elif 'NG-' in op.opt_alg:
     # Give the default point and ask() for it:
     trial_params = {param.name: val for param, val in zip(params, def_point)}
     nevergrad_optimizer.suggest(**trial_params)
@@ -913,28 +993,21 @@ if __name__ == '__main__':
     assert(op.max_solver_time > 0)
     assert(optuna_trial != types.NoneType)
     if 'Optuna' in op.opt_alg:
-      optuna_study.tell(optuna_trial, default_sum_time)
-    elif 'Nevergrad' in op.opt_alg:
+      optuna_optimizer.tell(optuna_trial, default_sum_time)
+    elif 'NG-' in op.opt_alg:
       nevergrad_optimizer.tell(nevergrad_trial, default_sum_time)
   else:
     # otherwise, add the default point to the queue for processing:
     generated_points[point_tuple] = PointResult(PointStatus.GENERATED, None)
     print('Calculating objective function in the default point')
     calc_obj_collect_result(def_point)
-    assert(max_instance_time_best_point > 0)
-    assert(max_instance_time_best_point < op.max_wall_time)
   # Here the default time must be known or calculated and the best time is the default:
-  assert(default_sum_time >= 0 and best_sum_time >= 0)
-  assert(default_sum_time == best_sum_time)
-  # If maximum solver time is not set, use the default point's result:
+  assert(default_sum_time >= 0 and best_par10_sum_time >= 0)
+  assert(default_sum_time == best_par10_sum_time)
+  assert(max_instance_time_best_point > 0 and max_instance_time_best_point < op.max_wall_time)
+  # If maximum solver time is not set, use the default point's max time multipled by the bound:
   if op.max_solver_time <= 0:
-    if max_instance_time_best_point > 0:
-      op.max_solver_time = max_instance_time_best_point * BOUND_MULTIPLIER
-    # If default objective function value is given but max solver time is not:
-    elif default_sum_time > 0:
-      op.max_solver_time = math.ceil(default_sum_time)
-    else:
-      op.max_solver_time = op.max_wall_time
+    op.max_solver_time = math.ceil(max_instance_time_best_point * BOUND_MULTIPLIER)
     print('max_solver_time is not set, so it was changed to ' + str(op.max_solver_time))
   assert(len(generated_points) == 1)
   assert(op.max_solver_time > 0)
@@ -971,18 +1044,18 @@ if __name__ == '__main__':
       print('The time limit is reached, break.')
       break
   # Write generated points:
-  write_points(generated_points, op.opt_alg, op.seed)
+  write_points(generated_points, op.opt_alg, initial_seed)
   # Write final pcs file:
-  write_final_pcs(best_point, params, op.opt_alg, op.seed)
+  write_final_pcs(best_point, params, op.opt_alg, initial_seed)
   # Kill all solver species if they still exist:
   kill_solver(op.solver_name)
   # Print statistics:
   elapsed_time = round(time.time() - start_time, 2)
-  best_sum_time = round(best_sum_time, 2)
+  best_par10_sum_time = round(best_par10_sum_time, 2)
   max_instance_time_best_point = round(max_instance_time_best_point, 2)
 
   # Print trials statistics:
-  if optuna_study != None:
+  if optuna_optimizer != None:
     print_optuna_statistics()
   elif nevergrad_optimizer != None:
     print_nevergrad_trials()
@@ -996,8 +1069,8 @@ if __name__ == '__main__':
   print(str(worse_than_best_but_calc_points_num) + ' calculated points which were worse than the current best')
   print(str(len(generated_points)) + ' generated points, of them:')
   print(stat(generated_points))
-  print('Final best sum time : ' + str(best_sum_time) + ' , so ' + \
-    str(round(default_sum_time, 2)) + ' -> ' + str(best_sum_time))
+  print('Final best sum time : ' + str(best_par10_sum_time) + ' , so ' + \
+    str(round(default_sum_time, 2)) + ' -> ' + str(best_par10_sum_time))
   print('Final best max time : ' + str(max_instance_time_best_point))
   if updates_num > 0:
     if best_point == def_point:
