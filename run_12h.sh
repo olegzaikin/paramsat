@@ -1,5 +1,5 @@
 timelim=43200
-pointslim=10000
+pointslim=100000
 pcsfile="./kissat4.0.1_reduced.pcs"
 for alg in Optuna-TPE Optuna-CMA Optuna-CMAwM Optuna-CMAwS Optuna-QMC
 do

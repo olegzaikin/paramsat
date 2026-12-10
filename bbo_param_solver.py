@@ -13,12 +13,10 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.3.0'
+version = '0.3.1'
 
-# Trajectory-preserving threshold:
-BOUND_MULTIPLIER_LOW = 1.0
-# Like in SMAC3, let the point be 20% worse than the current best point:
-BOUND_MULTIPLIER_HIGH = 1.2
+# Like in ParamILS and SMAC3, let the point be a bit worse than the current best point:
+BOUND_MULTIPLIER = 2.0
 # A penalty coefficient for interrupted CNFs and points:
 CNF_PENALTY_INTERR = 10 # PAR10 as in ParamILS and SMAC
 
@@ -435,9 +433,10 @@ def calc_obj(point : list):
     spent_solver_time += t
     # PAR10 penalty for an interrupted CNF:
     if sat == -1 or t > solver_time_lim:
-      # A rare situation that can never happen.
+      # A rare (or even impossible) situation.
       # For example, if on the default point on this CNF op.max_solver_time limit is hit.
       # That is why increase solved_num here.
+      # If on the default point no limit is hit (like intended), this should never happen.
       if solver_time_lim == op.max_solver_time:
         par10_sum_time += op.max_solver_time * CNF_PENALTY_INTERR
         solved_num += 1
@@ -501,7 +500,7 @@ def collect_result(res : tuple):
   tuple_point = tuple(point)
   assert(generated_points[tuple_point].status == PointStatus.STARTED)
   # If a new record point is found:
-  if (is_interrupted_point == False and par10_sum_time >= 0) and (par10_sum_time < best_par10_sum_time or best_par10_sum_time <= 0):
+  if (is_interrupted_point == False and par10_sum_time >= 0) and (par10_sum_time < best_par10_sum_time or best_par10_sum_time < 0):
     assert(len(cnfs_runtimes) == len(cnfs))
     updates_num += 1
     best_par10_sum_time = par10_sum_time
@@ -529,16 +528,16 @@ def collect_result(res : tuple):
       print('Difference from the default point :')
       print(diff_str + '\n')
   # Two cases:
-  # 1) The point is calculated, and the point is marked STARTED, so STARTED -> FINISHED
-  # 2) A point is interrupted, so STARTED -> INTERRUPTED
-  if is_interrupted_point == False:
+  # 1) A point is interrupted, so STARTED -> INTERRUPTED
+  # 2) The point is calculated, and the point is marked STARTED, so STARTED -> FINISHED
+  if is_interrupted_point == True:
+    generated_points[tuple_point] = PointResult(PointStatus.INTERRUPTED, par10_sum_time)
+  else:
     assert(par10_sum_time >= 0)
     generated_points[tuple_point] = PointResult(PointStatus.FINISHED, par10_sum_time)
     if par10_sum_time > best_par10_sum_time and best_par10_sum_time > 0:
       worse_than_best_but_calc_points_num += 1
     print('Finished point with sum_time ' + str(par10_sum_time) + ' , max_inst_time ' + str(max_instance_time))
-  else:
-    generated_points[tuple_point] = PointResult(PointStatus.INTERRUPTED, par10_sum_time)
   # Tell Optuna the objective function value:
   if 'Optuna' in op.opt_alg:
     assert(type(optuna_trial) != types.NoneType)
@@ -694,142 +693,119 @@ def nevergrad_var(param : Param):
 
 # Form an Optuna study (optimizer):
 def make_optuna_optimizer(opt_alg : str, init_points_num : int, seed : int):
-  BOUND_MULTIPLIER = 0
   optuna_optimizer = None
   if opt_alg == 'Optuna-TPE':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     sampler = optuna.samplers.TPESampler(n_startup_trials=init_points_num, multivariate=True, seed=seed)
     optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
   elif opt_alg == 'Optuna-CMA':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     # with_margin=False by default
     sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, seed=seed)
     optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
   elif opt_alg == 'Optuna-CMAwM':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, with_margin=True, seed=seed)
     optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
   elif opt_alg == 'Optuna-CMAwS':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, use_separable_cma=True, seed=seed)
     optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
   elif opt_alg == 'Optuna-QMC':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
     sampler = optuna.samplers.QMCSampler(scramble=True, seed=seed)
     optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
-  assert(BOUND_MULTIPLIER > 0)
   assert(optuna_optimizer != None)
-  return BOUND_MULTIPLIER, optuna_optimizer
+  return optuna_optimizer
 
 # Form a Nevergrad optimizer:
 def make_nevergrad_optimizer(parametrization, opt_alg : str, max_points : int):
   # If the maximum number of points is given, use it as bugdet, otherwise None:
   # If budget is not None, than at most budget points will be processed,
   # so max_points (1000 by default) is an upper bound:
-  BOUND_MULTIPLIER = 0
   nevergrad_optimizer = None
   budget = max_points if max_points > 0 else None
   if opt_alg == 'NG-Discrete1+1':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
     nevergrad_optimizer = nevergrad.optimizers.DiscreteOnePlusOne(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-PortfolioDiscrete1+1':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
     nevergrad_optimizer = nevergrad.optimizers.PortfolioDiscreteOnePlusOne(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-DoubleFastGADiscrete1+1':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
     nevergrad_optimizer = nevergrad.optimizers.DoubleFastGADiscreteOnePlusOne(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-AdaptiveDiscrete1+1':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
     nevergrad_optimizer = nevergrad.optimizers.AdaptiveDiscreteOnePlusOne(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-DiscreteBSO1+1':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
     nevergrad_optimizer = nevergrad.optimizers.DiscreteBSOOnePlusOne(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-DiscreteDoerr1+1':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_LOW
     nevergrad_optimizer = nevergrad.optimizers.DiscreteDoerrOnePlusOne(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-DiagonalCMA':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     nevergrad_optimizer = nevergrad.optimizers.DiagonalCMA(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-Opt':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     nevergrad_optimizer = nevergrad.optimizers.NGOpt(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-IohTuned':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     nevergrad_optimizer = nevergrad.optimizers.NgIohTuned(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-SVMMetaModel':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     nevergrad_optimizer = nevergrad.optimizers.SVMMetaModel(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-NeuralMetaModel':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     nevergrad_optimizer = nevergrad.optimizers.NeuralMetaModel(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-MetaModel':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     nevergrad_optimizer = nevergrad.optimizers.MetaModel(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-RFMetaModel':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     nevergrad_optimizer = nevergrad.optimizers.RFMetaModel(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
   elif opt_alg == 'NG-RFMetaModelLogNormal':
-    BOUND_MULTIPLIER = BOUND_MULTIPLIER_HIGH
     nevergrad_optimizer = nevergrad.optimizers.RFMetaModelLogNormal(
       parametrization=parametrization,
       budget=budget,
       num_workers=1  # Sequential ask-and-tell
     )
-  assert(BOUND_MULTIPLIER > 0)
   assert(nevergrad_optimizer != None)
-  return BOUND_MULTIPLIER, nevergrad_optimizer
+  return nevergrad_optimizer
 
 # Main function:
 if __name__ == '__main__':
@@ -898,6 +874,7 @@ if __name__ == '__main__':
   op.solver_name = new_solver_name
   # Print the final options:
   print(op)
+  print('BOUND_MULTIPLIER : ' + str(BOUND_MULTIPLIER))
   assert(op.max_wall_time > 0)
   # Form a default point:
   def_point = list()
@@ -933,13 +910,12 @@ if __name__ == '__main__':
   print('init_points_num for ask-and-tell algorithm : ' + str(init_points_num))
   optuna_search_space = {}
   # Initialize optimizer if needed:
-  BOUND_MULTIPLIER = 0
   if 'Optuna' in op.opt_alg:
     # Form the search space - all variables with proper distributions:
     for p in params:
       optuna_search_space[p.name] = optuna_var(p)
     # Form an Optuna study (optimizer):
-    BOUND_MULTIPLIER, optuna_optimizer = make_optuna_optimizer(op.opt_alg, init_points_num, seed=op.seed)
+    optuna_optimizer = make_optuna_optimizer(op.opt_alg, init_points_num, seed=op.seed)
     assert(optuna_optimizer != None)
   elif op.opt_alg.startswith('NG'):
     kwargs = dict()
@@ -948,10 +924,8 @@ if __name__ == '__main__':
     parametrization = nevergrad.p.Instrumentation(**kwargs)
     parametrization.random_state.seed(op.seed)
     assert(parametrization != None)
-    BOUND_MULTIPLIER, nevergrad_optimizer = make_nevergrad_optimizer(parametrization, op.opt_alg, op.max_points)
+    nevergrad_optimizer = make_nevergrad_optimizer(parametrization, op.opt_alg, op.max_points)
     assert(nevergrad_optimizer != None)
-  assert(BOUND_MULTIPLIER >= 1)
-  print('BOUND_MULTIPLIER : ' + str(BOUND_MULTIPLIER))
   updates_num = 0
   max_instance_time_best_point = -1
   skipped_points_num = 0
