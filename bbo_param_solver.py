@@ -13,7 +13,7 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.3.1'
+version = '0.3.2'
 
 # Like in ParamILS and SMAC3, let the point be a bit worse than the current best point:
 BOUND_MULTIPLIER = 2.0
@@ -127,8 +127,6 @@ class Options:
                                 "NG-RFMetaModel",\
                                 "NG-RFMetaModelLogNormal"
                                 ])
-			if '-defobj=' in p:
-				self.def_point_time = math.ceil(float(p.split('-defobj=')[1]))
 			if '-maxpoints=' in p:
 				self.max_points = math.ceil(float(p.split('-maxpoints=')[1]))
 			if '-maxtime=' in p:
@@ -151,7 +149,6 @@ def print_usage():
   '           NG-SVMMetaModel, NG-NeuralMetaModel' + '\n' +\
   '           NG-MetaModel"]' + '\n' +\
   '     (default : "Optuna-TPE") type of optimization algorithm' + '\n' +\
-  '  -defobj=<float>        - (default : -1)    objective funtion value for the default point' + '\n' +\
   '  -maxpoints=<int>       - (default : 1000)  maximum number of points to process' + '\n' +\
   '  -maxtime=<int>         - (default : 86400) maximum script wall time' + '\n' +\
   '  -maxsolvertime=<int>   - (default : -1)    maximum SAT solver runtime' + '\n' +\
@@ -342,9 +339,6 @@ def calc_obj(point : list):
   assert(len(cnfs) > 0)
   assert(len(op.solver_name) > 0)
   assert(op.max_solver_time <= op.max_wall_time)
-  if op.max_solver_time <= 0:
-    op.max_solver_time = op.max_wall_time
-    print('max_wall_time was not set on the default point, so it was changed to max_wall_time ' + str(op.max_wall_time))
   assert(isinstance(op.max_solver_time, int))
   # A point to calculate must be marked as GENERATED:
   tuple_point = tuple(point)
@@ -370,7 +364,11 @@ def calc_obj(point : list):
       print('Break: no available wall time ' + str(avail_wall_time))
       break
     # The basic time limit for the solver (for the default point this very value is used):
-    solver_time_lim = op.max_solver_time
+    if op.max_solver_time > 0:
+      solver_time_lim = op.max_solver_time
+    else:
+      solver_time_lim = op.max_wall_time
+    assert(solver_time_lim > 0)
     # Calculate the remaining time for the current point:
     if best_par10_sum_time > 0:
       # calculate the sum of the first cnf_index+1 CNFs on the best point:
@@ -898,8 +896,8 @@ if __name__ == '__main__':
   best_point = copy.deepcopy(def_point)
   # Command for default point:
   best_command = op.solver_name + ' ' + cnfs[0]
-  default_sum_time = op.def_point_time
-  best_par10_sum_time = op.def_point_time
+  default_sum_time = -1
+  best_par10_sum_time = -1
   best_point_cnfs_runtimes = []
   print('Current best sum time : ' + str(best_par10_sum_time))
   elapsed_time = round(time.time() - start_time, 2)
@@ -959,22 +957,12 @@ if __name__ == '__main__':
     trial_params = {param.name: val for param, val in zip(params, def_point)}
     nevergrad_optimizer.suggest(**trial_params)
     nevergrad_trial = nevergrad_optimizer.ask()
-  # If time for default point is given, update penalty sum time:
-  default_sum_time = round(default_sum_time, 2)
-  if default_sum_time > 0:
-    generated_points[point_tuple] = PointResult(PointStatus.FINISHED, default_sum_time)
-    print('The default point is given, so it is marked as finished.')
-    assert(op.max_solver_time > 0)
-    assert(optuna_trial != types.NoneType)
-    if 'Optuna' in op.opt_alg:
-      optuna_optimizer.tell(optuna_trial, default_sum_time)
-    elif 'NG-' in op.opt_alg:
-      nevergrad_optimizer.tell(nevergrad_trial, default_sum_time)
-  else:
-    # otherwise, add the default point to the queue for processing:
-    generated_points[point_tuple] = PointResult(PointStatus.GENERATED, None)
-    print('Calculating objective function in the default point')
-    calc_obj_collect_result(def_point)
+  # Add the default point to the queue for processing:
+  generated_points[point_tuple] = PointResult(PointStatus.GENERATED, None)
+  print('Calculating objective function in the default point')
+  calc_obj_collect_result(def_point)
+  default_sum_time = best_par10_sum_time
+  print('Default point sum time : ' + str(default_sum_time))
   # Here the default time must be known or calculated and the best time is the default:
   assert(default_sum_time >= 0 and best_par10_sum_time >= 0)
   assert(default_sum_time == best_par10_sum_time)
