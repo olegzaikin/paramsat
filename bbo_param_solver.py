@@ -13,7 +13,7 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.3.2'
+version = '0.3.3'
 
 # Like in ParamILS and SMAC3, let the point be a bit worse than the current best point:
 BOUND_MULTIPLIER = 2.0
@@ -690,20 +690,20 @@ def nevergrad_var(param : Param):
   return int_param
 
 # Form an Optuna study (optimizer):
-def make_optuna_optimizer(opt_alg : str, init_points_num : int, seed : int):
+def make_optuna_optimizer(opt_alg : str, seed : int):
   optuna_optimizer = None
   if opt_alg == 'Optuna-TPE':
-    sampler = optuna.samplers.TPESampler(n_startup_trials=init_points_num, multivariate=True, seed=seed)
+    sampler = optuna.samplers.TPESampler(multivariate=True, seed=seed)
     optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
   elif opt_alg == 'Optuna-CMA':
     # with_margin=False by default
-    sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, seed=seed)
+    sampler = optuna.samplers.CmaEsSampler(seed=seed)
     optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
   elif opt_alg == 'Optuna-CMAwM':
-    sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, with_margin=True, seed=seed)
+    sampler = optuna.samplers.CmaEsSampler(with_margin=True, seed=seed)
     optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
   elif opt_alg == 'Optuna-CMAwS':
-    sampler = optuna.samplers.CmaEsSampler(n_startup_trials=init_points_num, use_separable_cma=True, seed=seed)
+    sampler = optuna.samplers.CmaEsSampler(use_separable_cma=True, seed=seed)
     optuna_optimizer = optuna.create_study(sampler=sampler, direction="minimize")
   elif opt_alg == 'Optuna-QMC':
     sampler = optuna.samplers.QMCSampler(scramble=True, seed=seed)
@@ -902,10 +902,6 @@ if __name__ == '__main__':
   print('Current best sum time : ' + str(best_par10_sum_time))
   elapsed_time = round(time.time() - start_time, 2)
   print('Elapsed : ' + str(elapsed_time) + ' seconds')
-  #init_points_num = len(params) + 1
-  # At least 10 and at most 30 initial points, by default it is 10 % of the max points lim.
-  init_points_num = max(10, min(30, op.max_points // 10))
-  print('init_points_num for ask-and-tell algorithm : ' + str(init_points_num))
   optuna_search_space = {}
   # Initialize optimizer if needed:
   if 'Optuna' in op.opt_alg:
@@ -913,7 +909,7 @@ if __name__ == '__main__':
     for p in params:
       optuna_search_space[p.name] = optuna_var(p)
     # Form an Optuna study (optimizer):
-    optuna_optimizer = make_optuna_optimizer(op.opt_alg, init_points_num, seed=op.seed)
+    optuna_optimizer = make_optuna_optimizer(op.opt_alg, seed=op.seed)
     assert(optuna_optimizer != None)
   elif op.opt_alg.startswith('NG'):
     kwargs = dict()
@@ -1033,6 +1029,8 @@ if __name__ == '__main__':
   print(stat(generated_points))
   print('Final best sum time : ' + str(best_par10_sum_time) + ' , so ' + \
     str(round(default_sum_time, 2)) + ' -> ' + str(best_par10_sum_time))
+  best_mean_time = round(best_par10_sum_time / len(cnfs), 2)
+  print('Final best mean time : ' + str(best_mean_time))
   print('Final best max time : ' + str(max_instance_time_best_point))
   if updates_num > 0:
     if best_point == def_point:
