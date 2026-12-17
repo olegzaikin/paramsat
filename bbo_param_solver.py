@@ -13,7 +13,7 @@
 #========================================================================================
 
 script_name = "bbo_param_solver.py"
-version = '0.3.3'
+version = '0.3.4'
 
 # Like in ParamILS and SMAC3, let the point be a bit worse than the current best point:
 BOUND_MULTIPLIER = 2.0
@@ -329,7 +329,9 @@ def points_diff(p1 : list, p2 : list, params : list):
 # Calc objective function and process results:
 def calc_obj_collect_result(point : list):
     res = calc_obj(point)
+    is_break = res[-1]
     collect_result(res)
+    return is_break
 
 # Run solver on a given point:
 def calc_obj(point : list):
@@ -353,6 +355,7 @@ def calc_obj(point : list):
   # Process each CNF from the sample:
   is_interrupted_point = False
   spent_solver_time = 0.0
+  is_break = False
   for cnf_index in range(len(cnfs)):
     cnf_file_name = cnfs[cnf_index]
     assert('.cnf' in cnf_file_name)
@@ -362,6 +365,7 @@ def calc_obj(point : list):
     # If no time is left, do not run the solver:
     if avail_wall_time <= 0.01:
       print('Break: no available wall time ' + str(avail_wall_time))
+      is_break = True
       break
     # The basic time limit for the solver (for the default point this very value is used):
     if op.max_solver_time > 0:
@@ -387,6 +391,7 @@ def calc_obj(point : list):
       # Update the solver limit to not exceed the wall limit:
       if solver_time_lim > avail_wall_time:
         print('Break: not enough wall time left for solver_time_lim : ' + str(avail_wall_time))
+        is_break = True
         break
     assert(solver_time_lim > 0)
     sys_str = op.solver_name
@@ -470,7 +475,7 @@ def calc_obj(point : list):
   assert(par10_sum_time >= 0)
   # Replace too tiny value:
   par10_sum_time = max(par10_sum_time, 0.01)
-  return point, par10_sum_time, cnfs_runtimes, max_instance_time, sys_str, is_interrupted_point
+  return point, par10_sum_time, cnfs_runtimes, max_instance_time, sys_str, is_interrupted_point, is_break
 
 # Collect a result produced by solver:
 def collect_result(res : tuple):
@@ -956,7 +961,8 @@ if __name__ == '__main__':
   # Add the default point to the queue for processing:
   generated_points[point_tuple] = PointResult(PointStatus.GENERATED, None)
   print('Calculating objective function in the default point')
-  calc_obj_collect_result(def_point)
+  is_break = calc_obj_collect_result(def_point)
+  assert(is_break == False)
   default_sum_time = best_par10_sum_time
   print('Default point sum time : ' + str(default_sum_time))
   # Here the default time must be known or calculated and the best time is the default:
@@ -980,7 +986,7 @@ if __name__ == '__main__':
     # Check the point's status:
     tuple_point = tuple(point_to_process)
     #print(tuple_point)
-    calc_obj_collect_result(point_to_process)
+    is_break = calc_obj_collect_result(point_to_process)
     iter += 1
     elapsed_time = round(time.time() - start_time, 2)
     processed_points_num = processed(generated_points)
@@ -1001,12 +1007,17 @@ if __name__ == '__main__':
     if elapsed_time >= op.max_wall_time:
       print('The time limit is reached, break.')
       break
+    if is_break == True:
+      print('Break flag from the calc() function, break.')
+      break
   # Write generated points:
   write_points(generated_points, op.opt_alg, initial_seed)
   # Write final pcs file:
   write_final_pcs(best_point, params, op.opt_alg, initial_seed)
   # Kill all solver species if they still exist:
   kill_solver(op.solver_name)
+  if os.path.exists(op.solver_name):
+    os.remove(op.solver_name)
   # Print statistics:
   elapsed_time = round(time.time() - start_time, 2)
   best_par10_sum_time = round(best_par10_sum_time, 2)
